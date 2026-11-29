@@ -67,3 +67,37 @@ export async function dispatchTriggeredJobs(
     console.warn(`[dispatch] /dispatch-jobs failed for userId=${userId}:`, err);
   }
 }
+
+/** A job pending for less than this is assumed to be on its way to a session. */
+const STALE_PENDING_MS = 5 * 60_000;
+
+/**
+ * Safety net for jobs stranded in `pending` (container killed by a rollout,
+ * a dispatch that never reached a session, ...). Re-dispatches the container
+ * owner's jobs that have been pending for a while; the session DO hands them to
+ * a live socket or wakes the container (subject to its circuit breaker).
+ * Called from the cron handler. Never throws.
+ */
+export async function sweepStalePendingJobs(
+  env: Pick<Env, "SESSION_DO" | "CATALOG" | "CONTAINER_OWNER_USER_ID">,
+  now = Date.now(),
+): Promise<string[]> {
+  const userId = env.CONTAINER_OWNER_USER_ID?.trim();
+  if (!userId) return [];
+  try {
+    const catalog = env.CATALOG.get(env.CATALOG.idFromName(userId));
+    const res = await catalog.fetch("http://do/jobs/pending");
+    if (!res.ok) return [];
+    const { jobs } = (await res.json()) as { jobs: { id: string; updated_at: number }[] };
+    const stale = jobs.filter((j) => now - j.updated_at >= STALE_PENDING_MS).map((j) => j.id);
+    if (stale.length === 0) return [];
+    console.log(
+      `[sweep] ${stale.length} transform job(s) pending >${STALE_PENDING_MS / 60_000}min for userId=${userId}, re-dispatching`,
+    );
+    await dispatchTriggeredJobs(env, userId, stale);
+    return stale;
+  } catch (err) {
+    console.warn(`[sweep] failed for userId=${userId}:`, err);
+    return [];
+  }
+}
