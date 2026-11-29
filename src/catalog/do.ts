@@ -526,11 +526,11 @@ export class CatalogDO implements DurableObject {
       // 'any' policy: fire whenever any watched table commits.
       const anyRows = this.ctx.storage.sql
         .exec(
-          `SELECT t.job_id FROM triggers t
+          `SELECT t.job_id, tj.status FROM triggers t
            JOIN transform_jobs tj ON t.job_id = tj.id
            WHERE t.policy = 'any'
              AND EXISTS (SELECT 1 FROM json_each(t.watches) WHERE value = ?)
-             AND tj.status IN ('idle', 'done', 'failed')`,
+             AND tj.status IN ('idle', 'done', 'failed', 'pending')`,
           table,
         )
         .toArray();
@@ -540,17 +540,20 @@ export class CatalogDO implements DurableObject {
           now,
           row.job_id,
         );
-        if (result.rowsWritten > 0) fired.push(row.job_id as string);
+        // A job already 'pending' is reported too: it is still waiting for a
+        // session, so this commit must re-dispatch it (and re-wake the
+        // container) instead of leaving it stranded.
+        if (result.rowsWritten > 0 || row.status === "pending") fired.push(row.job_id as string);
       }
 
       // 'all' policy: fire only when ALL watched tables have snapshots newer than last completion.
       const allRows = this.ctx.storage.sql
         .exec(
-          `SELECT t.job_id, t.watches, tj.last_completed_at FROM triggers t
+          `SELECT t.job_id, t.watches, tj.last_completed_at, tj.status FROM triggers t
            JOIN transform_jobs tj ON t.job_id = tj.id
            WHERE t.policy = 'all'
              AND EXISTS (SELECT 1 FROM json_each(t.watches) WHERE value = ?)
-             AND tj.status IN ('idle', 'done', 'failed')`,
+             AND tj.status IN ('idle', 'done', 'failed', 'pending')`,
           table,
         )
         .toArray();
@@ -576,11 +579,11 @@ export class CatalogDO implements DurableObject {
             now,
             row.job_id,
           );
-          if (result.rowsWritten > 0) fired.push(row.job_id as string);
+          if (result.rowsWritten > 0 || row.status === "pending") fired.push(row.job_id as string);
         }
       }
 
-      return { tableId: resolvedId, triggeredJobIds: fired };
+      return { tableId: resolvedId, triggeredJobIds: [...new Set(fired)] };
     });
 
     // Broadcast commit to all connected browser tabs so they can refresh views.

@@ -987,18 +987,13 @@ describe("Transform jobs", () => {
     }
 
     // Simulate job claim + complete (sets last_completed_at).
-    await SELF.fetch(`http://localhost/api/transform-jobs/${job.id}/trigger`, {
-      method: "POST",
-      headers: DEV_HEADERS,
-    });
-    await SELF.fetch(`http://localhost/do/catalog/jobs/${job.id}/claim`, {
-      method: "POST",
-      headers: DEV_HEADERS,
-    });
-    await SELF.fetch(`http://localhost/do/catalog/jobs/${job.id}/complete`, {
-      method: "POST",
-      headers: DEV_HEADERS,
-    });
+    const catalogDo = env.CATALOG.get(env.CATALOG.idFromName("usr_test"));
+    expect(
+      (await catalogDo.fetch(`http://do/jobs/${job.id}/claim`, { method: "POST" })).status,
+    ).toBe(204);
+    expect(
+      (await catalogDo.fetch(`http://do/jobs/${job.id}/complete`, { method: "POST" })).status,
+    ).toBe(204);
 
     // Now commit only idem_a — should NOT re-trigger (idem_b hasn't recommitted).
     const commitRes = await SELF.fetch("http://localhost/catalog/commit", {
@@ -1012,5 +1007,55 @@ describe("Transform jobs", () => {
     });
     const commitData = (await commitRes.json()) as { triggeredJobIds: string[] };
     expect(commitData.triggeredJobIds).not.toContain(job.id);
+  });
+
+  it("commit re-reports a job that is still pending so it gets re-dispatched", async () => {
+    const jobRes = await SELF.fetch("http://localhost/api/transform-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...DEV_HEADERS },
+      body: JSON.stringify({
+        name: "stranded job",
+        sql: "SELECT 1",
+        output_table: "stranded_output",
+        output_uri: "r2://data-shack/stranded_output.parquet",
+        output_backend: "data-shack",
+      }),
+    });
+    const job = (await jobRes.json()) as { id: string };
+    await SELF.fetch("http://localhost/api/triggers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...DEV_HEADERS },
+      body: JSON.stringify({
+        watches: ["stranded_a", "stranded_b"],
+        policy: "all",
+        job_id: job.id,
+      }),
+    });
+    // Two triggers on the same job must not report it twice.
+    await SELF.fetch("http://localhost/api/triggers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...DEV_HEADERS },
+      body: JSON.stringify({ watches: "stranded_a", job_id: job.id }),
+    });
+
+    const commit = async (table: string) => {
+      const res = await SELF.fetch("http://localhost/catalog/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...DEV_HEADERS },
+        body: JSON.stringify({
+          table,
+          uri: `r2://data-shack/${table}/file.ndjson`,
+          storageBackend: "data-shack",
+        }),
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { triggeredJobIds: string[] }).triggeredJobIds;
+    };
+
+    // First commit fires the 'any' trigger: job goes pending.
+    expect(await commit("stranded_a")).toEqual([job.id]);
+    // Nobody ran it. A later commit must report it again rather than skip it.
+    expect(await commit("stranded_b")).toEqual([job.id]);
+    expect(await commit("stranded_a")).toEqual([job.id]);
   });
 });
