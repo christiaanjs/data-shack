@@ -58,7 +58,25 @@ async function main(): Promise<void> {
     config.idleExitMs > 0
       ? createIdleMonitor({
           idleMs: config.idleExitMs,
-          onIdle: () => shutdown(`idle for ${Math.round(config.idleExitMs / 1000)}s`),
+          onIdle: () => {
+            const idleFor = Math.round(config.idleExitMs / 1000);
+            // Tell the Session DO why we're leaving (it logs it with the exit),
+            // so an idle self-exit is distinguishable from a platform kill.
+            const snap = idle?.snapshot();
+            const sent = session.send(
+              JSON.stringify({
+                type: "goodbye",
+                reason: "idle",
+                idleMs: config.idleExitMs,
+                ...snap,
+              }),
+            );
+            logger.info(
+              `idle for ${idleFor}s (last activity: ${snap?.lastActivityKind} ${Math.round((snap?.lastActivityAgoMs ?? 0) / 1000)}s ago; goodbye ${sent ? "sent" : "not sent"})`,
+            );
+            // Let the goodbye flush before the process ends.
+            setTimeout(() => shutdown(`idle for ${idleFor}s`), sent ? 500 : 0);
+          },
         })
       : undefined;
 

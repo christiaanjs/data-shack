@@ -175,3 +175,5 @@ write-up for running this on Cloudflare Containers (Workers paid plan).
 ## Self-exit when idle
 
 Set `IDLE_EXIT_MS` (milliseconds) to make the process exit after that long with no query, transform job or message from the Session DO. `0`/unset disables it (always-on hosts). The Session DO sets it to 10 minutes when it wakes a Cloudflare container. Keepalive pings and the health probe are not activity.
+
+Before exiting it sends the Session DO a `goodbye` message (reason, what the last activity was and how long ago, query/job counts) so the DO's `session.container_exit` log line can say the container left on its own.

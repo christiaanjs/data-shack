@@ -510,6 +510,7 @@ export async function mcpHandler(
   userId: string,
   sessionStub: ReturnType<DurableObjectNamespace["get"]>,
   catalogStub: ReturnType<DurableObjectNamespace["get"]>,
+  authMethod?: string,
 ): Promise<Response> {
   let body: JsonRpcRequest;
   try {
@@ -565,7 +566,16 @@ export async function mcpHandler(
         return respondError(-32602, "sql is required");
       }
       const fmt = typeof args.format === "string" ? args.format : "table";
-      return handleRunQuery(respond, respondError, sql, fmt, userId, workerOrigin, sessionStub);
+      return handleRunQuery(
+        respond,
+        respondError,
+        sql,
+        fmt,
+        userId,
+        workerOrigin,
+        sessionStub,
+        authMethod,
+      );
     }
 
     if (toolName === "warm_session") {
@@ -781,11 +791,12 @@ async function handleRunQuery(
   userId: string,
   workerOrigin: string,
   sessionStub: ReturnType<DurableObjectNamespace["get"]>,
+  authMethod?: string,
 ): Promise<Response> {
   const queryRes = await sessionStub.fetch("http://do/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sql, userId, workerOrigin }),
+    body: JSON.stringify({ sql, userId, workerOrigin, source: "mcp:run_query", authMethod }),
   });
 
   if (queryRes.status === 503) {

@@ -34,6 +34,16 @@ function isStaleCatalogError(err: unknown): boolean {
   return /catalog error|does not exist|not found/i.test(message);
 }
 
+// Message type for idle diagnostics; never throws.
+function messageKind(raw: string): string {
+  try {
+    const type = (JSON.parse(raw) as { type?: unknown }).type;
+    return typeof type === "string" ? type : "message";
+  } catch {
+    return "message";
+  }
+}
+
 // How long to wait for the Session DO to accept/reject a job claim before
 // running anyway (an older DO never answers).
 const CLAIM_ACK_TIMEOUT_MS = 10_000;
@@ -189,7 +199,7 @@ export function connectSession(config: {
     tokenProvider,
     {
       onMessage: (raw, ws) => {
-        idle?.touch();
+        idle?.touch(messageKind(raw));
         void (async () => {
           await getCatalogReady();
 
@@ -203,18 +213,18 @@ export function connectSession(config: {
           if (msg.type === "job_accepted" || msg.type === "job_rejected") {
             pendingClaims.get(msg.jobId)?.(msg.type === "job_accepted");
           } else if (msg.type === "query") {
-            idle?.begin();
+            idle?.begin("query");
             try {
               await handleQuery(ws, msg);
             } finally {
-              idle?.end();
+              idle?.end("query");
             }
           } else if (msg.type === "transform_job") {
-            idle?.begin();
+            idle?.begin("transform_job");
             try {
               await handleTransformJob(ws, msg);
             } finally {
-              idle?.end();
+              idle?.end("transform_job");
             }
           } else if (msg.type === "job_status") {
             logger.info(

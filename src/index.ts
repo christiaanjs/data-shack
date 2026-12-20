@@ -878,7 +878,13 @@ app.post("/api/query", requireAuth, async (c) => {
   const res = await sessionStub(c.env, userId).fetch("http://do/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sql: body.sql, userId, workerOrigin: new URL(c.req.url).origin }),
+    body: JSON.stringify({
+      sql: body.sql,
+      userId,
+      workerOrigin: new URL(c.req.url).origin,
+      source: "api:query",
+      authMethod: c.get("authMethod"),
+    }),
   });
   return new Response(res.body, { status: res.status, headers: res.headers });
 });
@@ -913,6 +919,7 @@ app.post("/mcp", requireAuth, async (c) => {
     userId,
     sessionStub(c.env, userId),
     catalogStub(c.env, userId),
+    c.get("authMethod"),
   );
 });
 

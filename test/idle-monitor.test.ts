@@ -87,4 +87,36 @@ describe("createIdleMonitor", () => {
     s.advance(1_000_000);
     expect(s.monitor.remainingMs()).toBe(0);
   });
+
+  it("snapshot() names the last activity and counts messages and work", () => {
+    const s = setup();
+    s.advance(1_000);
+    s.monitor.touch("query");
+    s.monitor.begin("query");
+    s.advance(2_000);
+    s.monitor.end("query");
+    s.monitor.touch("job_status");
+    s.advance(5_000);
+    const snap = s.monitor.snapshot();
+    expect(snap.lastActivityKind).toBe("job_status");
+    expect(snap.lastActivityAgoMs).toBe(5_000);
+    expect(snap.uptimeMs).toBe(8_000);
+    expect(snap.messages).toEqual({ query: 1, job_status: 1 });
+    expect(snap.work).toEqual({ query: 1 });
+  });
+
+  it("snapshot() reports <kind>_done after work ends, and 'start' before any activity", () => {
+    const s = setup();
+    expect(s.monitor.snapshot().lastActivityKind).toBe("start");
+    s.monitor.begin("transform_job");
+    s.monitor.end("transform_job");
+    expect(s.monitor.snapshot().lastActivityKind).toBe("transform_job_done");
+  });
+
+  it("snapshot() is a copy, not live state", () => {
+    const s = setup();
+    const snap = s.monitor.snapshot();
+    s.monitor.touch("query");
+    expect(snap.messages).toEqual({});
+  });
 });
