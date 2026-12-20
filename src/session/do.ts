@@ -502,7 +502,14 @@ export class SessionDO implements DurableObject {
       try {
         container.start({
           enableInternet: true,
-          env: { WORKER_URL: workerOrigin, AUTH_MODE: "token", API_TOKEN: token },
+          env: {
+            WORKER_URL: workerOrigin,
+            AUTH_MODE: "token",
+            API_TOKEN: token,
+            // The platform's inactivity timeout was observed not to stop an
+            // idle container (it ran for weeks), so it also exits by itself.
+            IDLE_EXIT_MS: String(CONTAINER_IDLE_TIMEOUT_MS),
+          },
         });
       } catch (err) {
         console.error(`[SessionDO] container.start() failed for userId=${userId}:`, err);

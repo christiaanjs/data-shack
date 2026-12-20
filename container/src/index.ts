@@ -6,6 +6,7 @@ import { connectCatalogWs } from "./catalog/ws.js";
 import { loadConfig } from "./config.js";
 import { DuckDBEngine } from "./duckdb/engine.js";
 import { startHealthServer } from "./health.js";
+import { createIdleMonitor } from "./idleMonitor.js";
 import { createLogger } from "./logger.js";
 import { connectSession } from "./session/ws.js";
 
@@ -51,21 +52,38 @@ async function main(): Promise<void> {
     logger.info("catalog view registration disabled (ENABLE_CATALOG_VIEWS=false)");
   }
 
+  // Self-exit when idle (see idleMonitor.ts). Declared before shutdown/session
+  // because both reference it; `onIdle` calls shutdown lazily.
+  const idle =
+    config.idleExitMs > 0
+      ? createIdleMonitor({
+          idleMs: config.idleExitMs,
+          onIdle: () => shutdown(`idle for ${Math.round(config.idleExitMs / 1000)}s`),
+        })
+      : undefined;
+
   const session = connectSession({
     workerBase: config.workerBase,
     tokenProvider,
     engine,
     getCatalogReady,
+    idle,
   });
 
-  const shutdown = (signal: string) => {
-    logger.info(`received ${signal}, shutting down`);
+  function shutdown(reason: string): void {
+    logger.info(`shutting down: ${reason}`);
     session.close();
     health.close();
     process.exit(0);
-  };
+  }
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+
+  if (idle) {
+    logger.info(`self-exit enabled: idle for ${config.idleExitMs}ms with no work`);
+    const timer = setInterval(() => idle.check(), Math.min(30_000, config.idleExitMs));
+    timer.unref();
+  }
 }
 
 main().catch((err) => {

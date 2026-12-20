@@ -5,6 +5,7 @@ import type WebSocket from "ws";
 import type { TokenProvider } from "../auth/tokenProvider.js";
 import { describeViewsUsedBy } from "../catalog/views.js";
 import type { DuckDBEngine } from "../duckdb/engine.js";
+import type { IdleMonitor } from "../idleMonitor.js";
 import { createLogger } from "../logger.js";
 import { resolveStorageUris } from "../resolveQuery.js";
 import { type PersistentWs, connectPersistentWs } from "../wsClient.js";
@@ -43,8 +44,10 @@ export function connectSession(config: {
   engine: DuckDBEngine;
   /** Resolves once in-flight catalog view refreshes are done; no-op if catalog views are disabled. */
   getCatalogReady: () => Promise<void>;
+  /** Told about incoming messages and in-flight work so an idle container can exit. */
+  idle?: IdleMonitor;
 }): PersistentWs {
-  const { workerBase, tokenProvider, engine, getCatalogReady } = config;
+  const { workerBase, tokenProvider, engine, getCatalogReady, idle } = config;
   const getAuthHeaders = () => tokenProvider.getAuthHeaders();
 
   // Claim acks from the Session DO, keyed by jobId. Resolves true if the claim
@@ -186,6 +189,7 @@ export function connectSession(config: {
     tokenProvider,
     {
       onMessage: (raw, ws) => {
+        idle?.touch();
         void (async () => {
           await getCatalogReady();
 
@@ -199,9 +203,19 @@ export function connectSession(config: {
           if (msg.type === "job_accepted" || msg.type === "job_rejected") {
             pendingClaims.get(msg.jobId)?.(msg.type === "job_accepted");
           } else if (msg.type === "query") {
-            await handleQuery(ws, msg);
+            idle?.begin();
+            try {
+              await handleQuery(ws, msg);
+            } finally {
+              idle?.end();
+            }
           } else if (msg.type === "transform_job") {
-            await handleTransformJob(ws, msg);
+            idle?.begin();
+            try {
+              await handleTransformJob(ws, msg);
+            } finally {
+              idle?.end();
+            }
           } else if (msg.type === "job_status") {
             logger.info(
               `job ${msg.jobId} status: ${msg.status}${msg.error ? ` (${msg.error})` : ""}`,
