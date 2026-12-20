@@ -615,7 +615,12 @@ export class SessionDO implements DurableObject {
       });
 
       const catalogRes = await this.catalogStub(userId).fetch("http://do/jobs/pending");
-      if (!catalogRes.ok) return;
+      if (!catalogRes.ok) {
+        console.error(
+          `[SessionDO] dispatchPendingJobs: /jobs/pending returned ${catalogRes.status} for userId=${userId}`,
+        );
+        return;
+      }
 
       const { jobs } = (await catalogRes.json()) as { jobs: TransformJob[] };
       for (const job of jobs) {
@@ -631,8 +636,12 @@ export class SessionDO implements DurableObject {
           }),
         );
       }
-    } catch {
-      // Non-fatal — browser will retry on next connect.
+      console.log(
+        `[SessionDO] dispatchPendingJobs: sent ${jobs.length} pending job(s) to new socket for userId=${userId}`,
+      );
+    } catch (err) {
+      // Non-fatal — the next commit or the cron sweep re-dispatches.
+      console.error(`[SessionDO] dispatchPendingJobs failed for userId=${userId}:`, err);
     }
   }
 

@@ -4,7 +4,7 @@ import { createMiddleware } from "hono/factory";
 import { Hono } from "hono/tiny";
 import { authenticate } from "./auth/middleware.ts";
 import { oauthRouter } from "./auth/oauth.ts";
-import { commitToCatalog, dispatchTriggeredJobs } from "./catalog/commit.ts";
+import { commitToCatalog, dispatchTriggeredJobs, sweepStalePendingJobs } from "./catalog/commit.ts";
 import { CatalogDO } from "./catalog/do.ts";
 export { CatalogDO };
 import { SessionDO } from "./session/do.ts";
@@ -1271,6 +1271,10 @@ export default {
 
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     const now = Date.now();
+    // Every 5 minutes, re-dispatch transform jobs stranded in 'pending'.
+    if (new Date(now).getUTCMinutes() % 5 === 0) {
+      ctx.waitUntil(sweepStalePendingJobs(env, now));
+    }
     const jobs = await listDueLoadJobs(env.DB, now);
     ctx.waitUntil(
       Promise.all(
