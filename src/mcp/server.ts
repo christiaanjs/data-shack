@@ -89,6 +89,11 @@ const TOOLS: Tool[] = [
       type: "object",
       properties: {
         sql: { type: "string", description: "DuckDB SQL to execute" },
+        timeout_seconds: {
+          type: "number",
+          description:
+            "Optional limit in seconds (default 30, max 600). Raise it for heavy queries such as reading many snapshot files. When it expires the query is cancelled on the session.",
+        },
         format: {
           type: "string",
           enum: ["table", "json", "csv"],
@@ -566,6 +571,8 @@ export async function mcpHandler(
         return respondError(-32602, "sql is required");
       }
       const fmt = typeof args.format === "string" ? args.format : "table";
+      const timeoutMs =
+        typeof args.timeout_seconds === "number" ? args.timeout_seconds * 1000 : undefined;
       return handleRunQuery(
         respond,
         respondError,
@@ -575,6 +582,7 @@ export async function mcpHandler(
         workerOrigin,
         sessionStub,
         authMethod,
+        timeoutMs,
       );
     }
 
@@ -792,11 +800,19 @@ async function handleRunQuery(
   workerOrigin: string,
   sessionStub: ReturnType<DurableObjectNamespace["get"]>,
   authMethod?: string,
+  timeoutMs?: number,
 ): Promise<Response> {
   const queryRes = await sessionStub.fetch("http://do/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sql, userId, workerOrigin, source: "mcp:run_query", authMethod }),
+    body: JSON.stringify({
+      sql,
+      userId,
+      workerOrigin,
+      source: "mcp:run_query",
+      authMethod,
+      timeoutMs,
+    }),
   });
 
   if (queryRes.status === 503) {

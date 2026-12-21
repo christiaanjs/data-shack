@@ -97,3 +97,12 @@ export function exitLogEntry(input: {
     error: input.error ?? null,
   };
 }
+
+export const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
+export const MAX_QUERY_TIMEOUT_MS = 10 * 60_000;
+
+/** Caller-requested query timeout, clamped to [1s, MAX]; anything unusable gives the default. */
+export function resolveQueryTimeoutMs(requested: unknown): number {
+  if (typeof requested !== "number" || !Number.isFinite(requested)) return DEFAULT_QUERY_TIMEOUT_MS;
+  return Math.min(MAX_QUERY_TIMEOUT_MS, Math.max(1_000, Math.round(requested)));
+}

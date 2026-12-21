@@ -15,6 +15,7 @@ const logger = createLogger("session-ws");
 
 type ServerMessage =
   | { type: "query"; queryId: string; sql: string }
+  | { type: "cancel"; queryId: string }
   | {
       type: "transform_job";
       jobId: string;
@@ -88,7 +89,11 @@ export function connectSession(config: {
     logger.info(`query ${msg.queryId} start`);
     try {
       const { sql, preamble } = await resolveStorageUris(msg.sql, workerBase, getAuthHeaders);
-      const result = await engine.runQuery(sql, preamble.length > 0 ? preamble : undefined);
+      const result = await engine.runQuery(
+        sql,
+        preamble.length > 0 ? preamble : undefined,
+        msg.queryId,
+      );
       ws.send(
         JSON.stringify({
           type: "result",
@@ -100,6 +105,11 @@ export function connectSession(config: {
       logger.info(`query ${msg.queryId} done (${result.rows.length} rows)`);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
+      // The Session DO gave up on this query and nobody is waiting for the error.
+      if (/interrupt|query cancelled/i.test(error)) {
+        logger.info(`query ${msg.queryId} cancelled`);
+        return;
+      }
       logger.warn(`query ${msg.queryId} failed: ${error}`);
       ws.send(JSON.stringify({ type: "error", queryId: msg.queryId, error }));
     }
@@ -212,6 +222,9 @@ export function connectSession(config: {
 
           if (msg.type === "job_accepted" || msg.type === "job_rejected") {
             pendingClaims.get(msg.jobId)?.(msg.type === "job_accepted");
+          } else if (msg.type === "cancel") {
+            const wasRunning = engine.cancel(msg.queryId);
+            logger.info(`query ${msg.queryId} cancel requested (running=${wasRunning})`);
           } else if (msg.type === "query") {
             idle?.begin("query");
             try {

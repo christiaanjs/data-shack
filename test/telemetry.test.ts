@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_QUERY_TIMEOUT_MS,
   GOODBYE_MAX_AGE_MS,
+  MAX_QUERY_TIMEOUT_MS,
   exitLogEntry,
   queryLogEntry,
+  resolveQueryTimeoutMs,
   sqlHash,
   sqlPreview,
 } from "../src/session/telemetry.ts";
@@ -123,5 +126,19 @@ describe("exitLogEntry", () => {
   it("carries the exit error", () => {
     const e = exitLogEntry({ userId: "u", uptimeMs: null, error: "Error: boom", now: 1 });
     expect(e).toMatchObject({ uptimeMs: null, error: "Error: boom" });
+  });
+});
+
+describe("resolveQueryTimeoutMs", () => {
+  it("defaults when absent or unusable", () => {
+    expect(resolveQueryTimeoutMs(undefined)).toBe(DEFAULT_QUERY_TIMEOUT_MS);
+    expect(resolveQueryTimeoutMs("60")).toBe(DEFAULT_QUERY_TIMEOUT_MS);
+    expect(resolveQueryTimeoutMs(Number.NaN)).toBe(DEFAULT_QUERY_TIMEOUT_MS);
+  });
+
+  it("passes sensible values through and clamps the rest", () => {
+    expect(resolveQueryTimeoutMs(120_000)).toBe(120_000);
+    expect(resolveQueryTimeoutMs(5)).toBe(1_000);
+    expect(resolveQueryTimeoutMs(24 * 3_600_000)).toBe(MAX_QUERY_TIMEOUT_MS);
   });
 });

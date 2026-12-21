@@ -718,6 +718,26 @@ describe("run_query with mock browser session", () => {
     ws.close();
   });
 
+  it("honours timeout_seconds and sends cancel to the session when it expires", async () => {
+    const ws = await connectMockBrowser();
+    const seen: { type: string; queryId: string }[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string));
+    });
+
+    // Never answers, so the 1s limit expires.
+    const data = await mcpCall("run_query", { sql: "SELECT slow", timeout_seconds: 1 });
+    expect(JSON.stringify(data)).toContain("timed out after 1s");
+
+    await new Promise((r) => setTimeout(r, 50));
+    const query = seen.find((m) => m.type === "query");
+    const cancel = seen.find((m) => m.type === "cancel");
+    expect(query).toBeDefined();
+    expect(cancel?.queryId).toBe(query?.queryId);
+
+    ws.close();
+  });
+
   it("sessionCount reflects connected browser", async () => {
     const ws = await connectMockBrowser();
 

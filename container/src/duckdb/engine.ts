@@ -79,9 +79,33 @@ export class DuckDBEngine {
     logger.info(`DuckDB initialized (${this.dbPath}), httpfs loaded`);
   }
 
-  async runQuery(sql: string, preamble?: string[]): Promise<QueryResult> {
+  // Connections of queries currently running, by caller-supplied id, so
+  // cancel() can interrupt them. Ids cancelled before they start are kept
+  // until the query arrives and is refused.
+  private readonly running = new Map<string, { interrupt(): void }>();
+  private readonly cancelledEarly = new Set<string>();
+
+  /** Interrupts a running query (or refuses it if it hasn't started). Returns true if it was running. */
+  cancel(queryId: string): boolean {
+    const conn = this.running.get(queryId);
+    if (conn) {
+      conn.interrupt();
+      return true;
+    }
+    // Cancel for a query that hasn't started (or already finished); bounded so late ones can't pile up.
+    if (this.cancelledEarly.size >= 100) {
+      const oldest = this.cancelledEarly.values().next().value;
+      if (oldest !== undefined) this.cancelledEarly.delete(oldest);
+    }
+    this.cancelledEarly.add(queryId);
+    return false;
+  }
+
+  async runQuery(sql: string, preamble?: string[], queryId?: string): Promise<QueryResult> {
     if (!this.instance) throw new Error("DuckDBEngine not initialized");
+    if (queryId && this.cancelledEarly.delete(queryId)) throw new Error("Query cancelled");
     const conn = await this.instance.connect();
+    if (queryId) this.running.set(queryId, conn);
     try {
       if (preamble && preamble.length > 0) {
         const run = this.preambleChain.then(async () => {
@@ -96,6 +120,7 @@ export class DuckDBEngine {
       const rows = rowsRaw.map((row) => row.map(serializeValue));
       return { columns, rows };
     } finally {
+      if (queryId) this.running.delete(queryId);
       conn.closeSync();
     }
   }

@@ -3,7 +3,7 @@ import type { TransformJob } from "../catalog/do.ts";
 import { apiTokenExists, insertApiToken } from "../db/api-tokens.ts";
 import type { Env } from "../types.ts";
 import { isContainerOwner } from "./container-owner.ts";
-import { type Goodbye, exitLogEntry, queryLogEntry } from "./telemetry.ts";
+import { type Goodbye, exitLogEntry, queryLogEntry, resolveQueryTimeoutMs } from "./telemetry.ts";
 
 export interface QueryResult {
   columns: string[];
@@ -176,8 +176,11 @@ export class SessionDO implements DurableObject {
       /** Who sent it ("mcp:run_query", "api:query"), for the structured log. */
       source?: string;
       authMethod?: string;
+      /** Caller-requested limit; clamped by resolveQueryTimeoutMs. */
+      timeoutMs?: number;
     };
     const { sql, userId, queryId: reqId, workerOrigin } = body;
+    const timeoutMs = resolveQueryTimeoutMs(body.timeoutMs);
 
     if (!sql || !userId)
       return Response.json({ error: "sql and userId are required" }, { status: 400 });
@@ -234,8 +237,14 @@ export class SessionDO implements DurableObject {
         const timer = setTimeout(() => {
           this.pendingQueries.delete(queryId);
           console.log(`[SessionDO] handleQuery: TIMED OUT queryId=${queryId}`);
-          reject(new Error("Query timed out after 30s"));
-        }, 30_000);
+          // Tell the client to stop: nobody is waiting for this result any more.
+          try {
+            ws.send(JSON.stringify({ type: "cancel", queryId }));
+          } catch {
+            // socket already gone — nothing left to cancel
+          }
+          reject(new Error(`Query timed out after ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
 
         this.pendingQueries.set(queryId, {
           resolve: (v) => {
