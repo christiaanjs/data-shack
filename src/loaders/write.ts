@@ -8,6 +8,8 @@ import type { Env } from "../types.ts";
 export interface LoadResult {
   uri: string;
   triggeredJobIds: string[];
+  // Set when a per-item job has a backlog: run it again after this long.
+  followUp?: { delaySeconds: number };
 }
 
 interface S3Config {

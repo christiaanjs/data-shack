@@ -6,6 +6,7 @@ import { authenticate } from "./auth/middleware.ts";
 import { oauthRouter } from "./auth/oauth.ts";
 import { commitToCatalog, dispatchTriggeredJobs, sweepStalePendingJobs } from "./catalog/commit.ts";
 import { CatalogDO } from "./catalog/do.ts";
+import { validateEachConfig } from "./loaders/each.ts";
 export { CatalogDO };
 import { SessionDO } from "./session/do.ts";
 export { SessionDO };
@@ -804,6 +805,9 @@ app.post("/api/load-jobs", requireAuth, async (c) => {
   ) {
     return c.json({ error: "format must be json, ndjson, csv, or parquet" }, 400);
   }
+  if (hasInvalidEach(body.source_config)) {
+    return c.json({ error: "invalid source_config.each" }, 400);
+  }
   if (body.source_type === "mcp" && !validateMcpSourceConfig(body.source_config)) {
     return c.json({ error: "source_config with a tool is required for source_type 'mcp'" }, 400);
   }
@@ -896,6 +900,9 @@ app.patch("/api/load-jobs/:id", requireAuth, async (c) => {
     patchPaginationConfig = JSON.stringify(parsed);
   }
 
+  if (hasInvalidEach(body.source_config)) {
+    return c.json({ error: "invalid source_config.each" }, 400);
+  }
   // Fetch the existing job to preserve source_type/source_config when not provided.
   const existingJob = await getLoadJob(c.env.DB, c.get("userId"), c.req.param("id"));
   if (!existingJob) return new Response("Not Found", { status: 404 });
@@ -1441,6 +1448,11 @@ app.delete("/api/tokens/:id", requireAuth, async (c) => {
 
 app.get("/", (c) => c.text("data-shack worker"));
 
+function hasInvalidEach(sourceConfig: unknown): boolean {
+  const each = (sourceConfig as { each?: unknown } | null | undefined)?.each;
+  return each !== undefined && !validateEachConfig(each);
+}
+
 export default {
   fetch: app.fetch,
 
@@ -1464,7 +1476,10 @@ export default {
     );
   },
 
-  async queue(batch: MessageBatch<{ jobId: string; lookbackDays?: number }>, env: Env) {
+  async queue(
+    batch: MessageBatch<{ jobId: string; lookbackDays?: number; drain?: boolean }>,
+    env: Env,
+  ) {
     await Promise.allSettled(
       batch.messages.map(async (msg) => {
         const job = await getLoadJobById(env.DB, msg.body.jobId);
@@ -1472,15 +1487,22 @@ export default {
           msg.ack();
           return;
         }
+        // Disabling a job also stops its backlog.
+        if (msg.body.drain && !job.enabled) {
+          msg.ack();
+          return;
+        }
         let triggeredJobIds: string[] = [];
+        let followUp: { delaySeconds: number } | undefined;
         try {
           if (job.source_type === "mcp") {
             ({ triggeredJobIds } = await runMcpLoadJob(job, env));
           } else if (job.source_type === "google-sheets") {
             ({ triggeredJobIds } = await runGoogleSheetsLoadJob(job, env));
           } else {
-            ({ triggeredJobIds } = await runHttpLoadJob(job, env, {
+            ({ triggeredJobIds, followUp } = await runHttpLoadJob(job, env, {
               lookbackDays: msg.body.lookbackDays,
+              drain: msg.body.drain,
             }));
           }
         } catch (err) {
@@ -1495,6 +1517,9 @@ export default {
         await updateLoadJobOutcome(env.DB, job.id, Date.now(), nextRunAt);
         // Hand triggered transform jobs to the session DO (live socket, or wake the container).
         await dispatchTriggeredJobs(env, job.user_id, triggeredJobIds);
+        if (followUp) {
+          await env.LOAD_JOB_QUEUE.send({ jobId: job.id, drain: true }, followUp);
+        }
         msg.ack();
       }),
     );

@@ -11,7 +11,7 @@ export interface Env {
   CATALOG: DurableObjectNamespace;
   SESSION_DO: DurableObjectNamespace;
   WINDOW_PAUSE_MS?: string;
-  LOAD_JOB_QUEUE: Queue<{ jobId: string; lookbackDays?: number }>;
+  LOAD_JOB_QUEUE: Queue<{ jobId: string; lookbackDays?: number; drain?: boolean }>;
   DEV_TOKEN: string;
   DEV_USER_ID: string;
   ENABLE_OAUTH: string;

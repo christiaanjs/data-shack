@@ -22,6 +22,7 @@ export interface LoadJob {
   pagination_config: string | null;
   source_type: string;
   source_config: string | null;
+  drain_at?: number | null;
 }
 
 export async function listLoadJobs(db: D1Database, userId: string): Promise<LoadJob[]> {
@@ -150,6 +151,7 @@ export async function insertLoadJob(
     pagination_config: paginationConfig,
     source_type: sourceType,
     source_config: sourceConfig,
+    drain_at: null,
   };
 }
 
@@ -267,4 +269,8 @@ export async function updateLoadJobOutcome(
     )
     .bind(lastRunAt, nextRunAt, lastError ?? null, lastRunAt, id)
     .run();
+}
+
+export async function setLoadJobDrainAt(db: D1Database, id: string, at: number): Promise<void> {
+  await db.prepare("UPDATE load_jobs SET drain_at = ? WHERE id = ?").bind(at, id).run();
 }

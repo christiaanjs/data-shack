@@ -10,6 +10,7 @@ import {
   validateDateRangeConfig,
   validatePaginationConfig,
 } from "./config-types.ts";
+import { type EachConfig, runEachLoad, validateEachConfig } from "./each.ts";
 import { fetchRetrying429 } from "./rate-limit.ts";
 import {
   type LoadResult,
@@ -54,7 +55,7 @@ const MAX_WINDOWS = 400;
 export async function runHttpLoadJob(
   job: LoadJob,
   env: Env,
-  overrides: { lookbackDays?: number } = {},
+  overrides: { lookbackDays?: number; drain?: boolean } = {},
 ): Promise<LoadResult> {
   // 1. Fetch and decrypt HTTP credential
   const credRow = await getCredentialConfig(env.DB, job.credential_id, job.user_id);
@@ -97,6 +98,15 @@ export async function runHttpLoadJob(
     credentialId: job.credential_id,
   });
 
+  // Per-item jobs list with the same request, then fetch each item (see each.ts).
+  const each = parseEachConfig(job);
+  if (each) {
+    const list = overrides.drain
+      ? null
+      : listPages(urls, job, env, headers, paginationCfg ?? { type: "single" });
+    return runEachLoad(job, env, each, { baseUrl: httpConfig.baseUrl, headers, list });
+  }
+
   // 5. Execute. Rows are extracted when paginating or windowing; otherwise one raw response.
   let uri: string;
   if (paginationCfg || dateRangeCfg?.window_days) {
@@ -104,15 +114,7 @@ export async function runHttpLoadJob(
       throw new Error("Pagination and date windows need format json or ndjson");
     }
     const cfg = paginationCfg ?? { type: "single" as const };
-    const limit = maxPages(env);
-    // A backfill is many requests in a row; spacing them keeps under the source's rate limit.
-    const pause = Number(env.WINDOW_PAUSE_MS ?? "2000");
-    const pages = (async function* () {
-      for (const [i, url] of urls.entries()) {
-        if (i > 0 && pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
-        yield* fetchPages(url, job.http_method, headers, cfg, limit);
-      }
-    })();
+    const pages = listPages(urls, job, env, headers, cfg);
     uri = await writePages(job, env, pages);
   } else {
     let upstream = await fetchRetrying429(urls[0]!.toString(), {
@@ -133,6 +135,31 @@ export async function runHttpLoadJob(
   }
 
   return commitLoad(job, env, uri);
+}
+
+function parseEachConfig(job: LoadJob): EachConfig | null {
+  const each = JSON.parse(job.source_config ?? "null")?.each;
+  if (each === undefined) return null;
+  const cfg = validateEachConfig(each);
+  if (!cfg) throw new Error(`Invalid source_config.each for job: ${job.id}`);
+  return cfg;
+}
+
+// Every window's pages, one request after another. A backfill is many requests in a
+// row; spacing them keeps under the source's rate limit.
+async function* listPages(
+  urls: URL[],
+  job: LoadJob,
+  env: Env,
+  headers: Record<string, string>,
+  cfg: PaginationConfig,
+): AsyncGenerator<unknown[]> {
+  const limit = maxPages(env);
+  const pause = Number(env.WINDOW_PAUSE_MS ?? "2000");
+  for (const [i, url] of urls.entries()) {
+    if (i > 0 && pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+    yield* fetchPages(url, job.http_method, headers, cfg, limit);
+  }
 }
 
 function parseJobConfig<T>(

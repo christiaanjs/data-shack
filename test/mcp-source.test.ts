@@ -1,7 +1,8 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { encryptConfig } from "../src/crypto.ts";
-import type { LoadJob } from "../src/db/load-jobs.ts";
+import { countPendingItems } from "../src/db/load-job-items.ts";
+import { type LoadJob, getLoadJobById, insertLoadJob } from "../src/db/load-jobs.ts";
 import { decryptHttpConfig, resolveHttpHeaders } from "../src/http-config.ts";
 import { runHttpLoadJob } from "../src/loaders/http.ts";
 import { parseToolResult, runMcpLoadJob } from "../src/loaders/mcp.ts";
@@ -72,6 +73,7 @@ async function makeJob(credentialId: string, overrides: Partial<LoadJob>): Promi
     pagination_config: null,
     source_type: "http",
     source_config: null,
+    drain_at: null,
     ...overrides,
   };
 }
@@ -83,6 +85,20 @@ async function readRows(uri: string): Promise<unknown[]> {
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as unknown);
+}
+
+// Per-item jobs keep their backlog against a stored job.
+async function storedJob(credentialId: string, sourceConfig: string): Promise<LoadJob> {
+  const { storage_backend_id } = await makeJob(credentialId, {});
+  return insertLoadJob(env.DB, USER_ID, {
+    name: "each",
+    credential_id: credentialId,
+    storage_backend_id,
+    table_name: "item_rows",
+    http_path: "/list",
+    format: "ndjson",
+    source_config: sourceConfig,
+  });
 }
 
 const GARMIN_STYLE = {
@@ -320,6 +336,63 @@ describe("HTTP credential token auth", () => {
     const { uri } = await runHttpLoadJob(job, env);
     expect(asked).toEqual(["/token", "/token", "/a", "/a"]);
     expect(await readRows(uri)).toHaveLength(1);
+  });
+
+  it("fetches each listed item once, in batches, stopping short of a rate limit", async () => {
+    const asked: string[] = [];
+    let used = 0;
+    mockFetch((url) => {
+      asked.push(url.pathname);
+      if (url.pathname === "/token") return new Response("tok.en");
+      if (url.pathname === "/list") return Response.json([{ id: 1 }, { id: 2 }, { id: 3 }]);
+      const headers = { "X-ReadRateLimit-Limit": "100,1000", "X-ReadRateLimit-Usage": `${used},1` };
+      // No streams for item 2.
+      if (url.pathname === "/items/2/streams") return new Response(null, { status: 404, headers });
+      return Response.json({ path: url.pathname }, { headers });
+    });
+    const cred = await insertCredential("http", GARMIN_STYLE);
+    const each = {
+      requests: { detail: "/items/{id}", streams: "/items/{id}/streams" },
+      batch_size: 2,
+      interval_minutes: 30,
+    };
+    const job = await storedJob(cred, JSON.stringify({ each }));
+
+    const first = await runHttpLoadJob(job, env);
+    expect(first.followUp).toEqual({ delaySeconds: 1800 });
+    const rows = (await readRows(first.uri)) as { id: string; streams: unknown }[];
+    expect(rows.map((r) => r.id)).toEqual(["3", "2"]);
+    expect(rows[1]!.streams).toBeNull();
+
+    // A scheduled run while the follow-up is queued lists again but doesn't queue another.
+    asked.length = 0;
+    used = 96;
+    const later = await getLoadJobById(env.DB, job.id);
+    const second = await runHttpLoadJob(later!, env);
+    expect(asked).toContain("/list");
+    expect(asked).toContain("/items/1");
+    expect(asked).not.toContain("/items/3");
+    expect(second.followUp).toBeUndefined();
+
+    // Nothing left: a follow-up run neither lists nor writes.
+    asked.length = 0;
+    const third = await runHttpLoadJob(later!, env, { drain: true });
+    expect(asked).toEqual(["/token"]);
+    expect(third).toEqual({ uri: "", triggeredJobIds: [] });
+  });
+
+  it("stops a batch at a 429 and leaves the rest pending", async () => {
+    mockFetch((url) => {
+      if (url.pathname === "/token") return new Response("tok.en");
+      if (url.pathname === "/list") return Response.json([{ id: 1 }, { id: 2 }]);
+      return new Response(null, { status: 429 });
+    });
+    const cred = await insertCredential("http", GARMIN_STYLE);
+    const source = JSON.stringify({ each: { requests: { detail: "/items/{id}" } } });
+    const job = await storedJob(cred, source);
+    const result = await runHttpLoadJob(job, env);
+    expect(result).toEqual({ uri: "", triggeredJobIds: [], followUp: { delaySeconds: 7200 } });
+    expect(await countPendingItems(env.DB, job.id)).toBe(2);
   });
 
   it("loads a 204 reply as no rows", async () => {

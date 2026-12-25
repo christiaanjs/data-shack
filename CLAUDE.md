@@ -25,7 +25,7 @@ Requires: `wrangler` (or npx), `openssl`, `jq`.
 **Always run all three checks before every commit** — CI enforces the same checks and will fail otherwise:
 
 ```bash
-npm test          # 389 vitest tests across 19 test files via @cloudflare/vitest-pool-workers
+npm test          # 391 vitest tests across 19 test files via @cloudflare/vitest-pool-workers
 npm run typecheck # tsc for worker + tsc -p test/tsconfig.json
 npm run lint      # biome check . (lint + format + import order)
 ```
@@ -80,6 +80,8 @@ They have separate `node_modules`, `package.json`, and `tsconfig.json`. The work
 **Load jobs:** Cron-triggered ETL jobs. Each job has a `source_type` column (`'http'`, `'google-sheets'` or `'mcp'`) and a `source_config` JSON column. The `scheduled()` handler queries D1 for due jobs and enqueues `{ jobId }` messages to `LOAD_JOB_QUEUE`. The `queue()` consumer fetches the job and branches on `source_type`: `'http'` runs `runHttpLoadJob` from `src/loaders/http.ts` (HTTP fetch → R2/S3 write → catalog commit); `'google-sheets'` runs `runGoogleSheetsLoadJob` from `src/loaders/google-sheets.ts` (token refresh → Sheets API v4 fetch → NDJSON conversion → R2/S3 write → catalog commit, with a 50 MB buffer limit). Updates `last_run_at`/`last_error`/`next_run_at` in D1; retries on failure (up to `max_retries = 3`). `POST /api/load-jobs/:id/trigger` enqueues directly for on-demand runs. The PATCH handler reads the existing job first to preserve `source_type`/`source_config` when those fields are omitted from the request body. A `204 No Content` reply to an unpaginated json/ndjson job loads as no rows. `runHttpLoadJob` also supports cursor-based pagination via an optional `pagination_config` JSON column (`cursor_param`, `cursor_path`, `data_path` fields); multi-page responses are streamed with multipart upload. `date_range_config` supports parameterizing requests by date range.
 
 A `429` from a source or its token endpoint is waited out (`Retry-After`, else 10/30/60/120 s; `src/loaders/rate-limit.ts`), and a job that still fails on it is requeued 10 minutes later.
+
+**Per-item jobs** (`src/loaders/each.ts`): an http job with `source_config.each: { id_field?, requests: { name: "/path/{id}" }, batch_size?, interval_minutes? }` uses its own request (with its date range and pagination) to list items, then fetches each item not fetched before and writes `{ id, <name>: reply }` rows (404/204 → null). `load_job_items` (migration 0017) tracks what is fetched. A backlog is worked through by follow-up queue messages (`{ jobId, drain: true }`), one batch per `interval_minutes`, newest first; a batch stops early on a 429 or near a limit reported in `X-RateLimit-*` headers. `load_jobs.drain_at` keeps it to one chain per job. Disabling the job stops it.
 
 **Backfill:** `POST /api/load-jobs/:id/trigger` with `{ "lookback_days": N }` runs an http job once over a longer range. `date_range_config.window_days` splits the range into consecutive requests (APIs that cap a request's range), at most 400, 2 s apart (`WINDOW_PAUSE_MS`), and `pagination_config: { "type": "single", "data_path"? }` keeps just the rows of each reply.
 
