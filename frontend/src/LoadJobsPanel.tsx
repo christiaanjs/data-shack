@@ -715,7 +715,11 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
                       <td class="font-mono text-xs">{job.table_name}</td>
                       <td>
                         <span class="badge badge-ghost badge-xs">
-                          {job.source_type === "google-sheets" ? "Sheets" : "HTTP"}
+                          {job.source_type === "google-sheets"
+                            ? "Sheets"
+                            : job.source_type === "mcp"
+                              ? "MCP"
+                              : "HTTP"}
                         </span>
                       </td>
                       <td class="font-mono text-xs">{job.cron_schedule}</td>
@@ -751,6 +755,12 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
                         <button
                           type="button"
                           class="btn btn-ghost btn-xs"
+                          // This form can't express MCP jobs or offset paging.
+                          disabled={
+                            job.source_type === "mcp" ||
+                            !!job.pagination_config?.includes('"offset"')
+                          }
+                          title={job.source_type === "mcp" ? "Edit in the workbench" : undefined}
                           onClick={() => openEdit(job)}
                         >
                           Edit

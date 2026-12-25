@@ -21,8 +21,13 @@ import {
   getStorageBackendByNameOrId,
   listHttpCredentials,
 } from "../db/settings.ts";
-import { decryptHttpConfig, resolveHeaderTemplates } from "../http-config.ts";
-import { validateDateRangeConfig, validatePaginationConfig } from "../loaders/config-types.ts";
+import { decryptHttpConfig, resolveHttpHeaders } from "../http-config.ts";
+import {
+  validateDateRangeConfig,
+  validateMcpSourceConfig,
+  validatePaginationConfig,
+} from "../loaders/config-types.ts";
+import { connectMcp } from "../mcp-client/connection.ts";
 import {
   fetchStorageUri,
   inferSnapshotFormat,
@@ -38,7 +43,13 @@ const MAX_READ_BYTES = 1_048_576; // 1 MB
 const SAFE_TABLE_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const VALID_HTTP_METHODS = ["GET", "POST"] as const;
 const VALID_FORMATS = ["json", "ndjson", "csv", "parquet"] as const;
-const VALID_SOURCE_TYPES = ["http", "google-sheets"] as const;
+const VALID_SOURCE_TYPES = ["http", "google-sheets", "mcp"] as const;
+
+// http sources take an http credential; mcp sources an OAuth sign-in or an http credential.
+function credentialMatches(sourceType: string, credType: string): boolean {
+  if (sourceType === "mcp") return credType === "mcp-oauth" || credType === "http";
+  return credType === sourceType;
+}
 
 // Returns an error message, or null if the config is valid.
 function validateGoogleSheetsSourceConfig(raw: unknown): string | null {
@@ -115,6 +126,25 @@ const TOOLS: Tool[] = [
     description:
       "List all configured HTTP data source credentials. Returns id, name, and base URL for each. Use the name or id in http-ds://name/path URIs.",
     inputSchema: { type: "object", properties: {}, required: [] },
+  },
+  {
+    name: "list_source_tools",
+    description:
+      "List the tools (with input schemas) offered by a remote MCP server credential, for configuring a load job with source_type 'mcp'. No browser session required.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        credential: {
+          type: "string",
+          description: "Name or id of an mcp-oauth or http credential",
+        },
+        http_path: {
+          type: "string",
+          description: "For http credentials: path of the MCP endpoint below the base URL",
+        },
+      },
+      required: ["credential"],
+    },
   },
   {
     name: "read_data",
@@ -223,7 +253,7 @@ const TOOLS: Tool[] = [
   {
     name: "create_load_job",
     description:
-      "Define a new cron-triggered load job that pulls from an HTTP API or Google Sheet and writes to a storage backend, committing the result to the catalog. Runs entirely server-side — no browser session required.",
+      "Define a new cron-triggered load job that pulls from an HTTP API, a Google Sheet or a remote MCP server's tool and writes to a storage backend, committing the result to the catalog. Runs entirely server-side — no browser session required.",
     inputSchema: {
       type: "object",
       properties: {
@@ -235,7 +265,7 @@ const TOOLS: Tool[] = [
         credential: {
           type: "string",
           description:
-            "Name or id of the credential to use — an http credential for source_type 'http', or a google-sheets credential for source_type 'google-sheets'",
+            "Name or id of the credential to use — an http credential for source_type 'http', a google-sheets credential for source_type 'google-sheets', or an mcp-oauth or http credential for source_type 'mcp'",
         },
         storage_backend: {
           type: "string",
@@ -243,7 +273,7 @@ const TOOLS: Tool[] = [
         },
         source_type: {
           type: "string",
-          enum: ["http", "google-sheets"],
+          enum: ["http", "google-sheets", "mcp"],
           description: "Data source type. Defaults to 'http'.",
         },
         table_path: {
@@ -273,17 +303,17 @@ const TOOLS: Tool[] = [
         source_config: {
           type: "object",
           description:
-            "Source-specific config. Required for source_type 'google-sheets': { spreadsheetId, sheetName?, range? }.",
+            "Source-specific config. Required for source_type 'google-sheets': { spreadsheetId, sheetName?, range? }, and for 'mcp': { tool, arguments?, data_path?, pagination?: { cursor_argument, cursor_path } }. With date_range_config, {from} and {to} in argument strings are replaced.",
         },
         date_range_config: {
           type: "object",
           description:
-            "Optional date-range parameterization: { param_from, param_to, format: 'iso'|'iso_date'|'unix'|'unix_ms', lookback_days }",
+            "Optional date-range parameterization: { param_from, param_to, format: 'iso'|'iso_date'|'unix'|'unix_ms', lookback_days }. param_from/param_to may be omitted when http_path or MCP arguments use {from}/{to}",
         },
         pagination_config: {
           type: "object",
           description:
-            "Optional cursor-based pagination: { type: 'cursor', cursor_param, cursor_path, data_path? }. Requires format json or ndjson.",
+            "Optional pagination for http sources: { type: 'cursor', cursor_param, cursor_path, data_path? } or { type: 'offset', offset_param, limit_param, limit, data_path? }. Requires format json or ndjson.",
         },
       },
       required: ["name", "table_name", "credential", "storage_backend"],
@@ -307,7 +337,7 @@ const TOOLS: Tool[] = [
           type: "string",
           description: "Name or id of the storage backend to write output to",
         },
-        source_type: { type: "string", enum: ["http", "google-sheets"] },
+        source_type: { type: "string", enum: ["http", "google-sheets", "mcp"] },
         table_path: { type: "string", description: "Custom directory within the backend" },
         http_path: {
           type: "string",
@@ -592,6 +622,23 @@ export async function mcpHandler(
 
     if (toolName === "list_data_sources") {
       return handleListDataSources(respond, respondError, userId, env);
+    }
+
+    if (toolName === "list_source_tools") {
+      if (typeof args.credential !== "string") {
+        return respondError(-32602, "credential is required");
+      }
+      const cred = await getCredentialByNameOrId(env.DB, args.credential.trim(), userId);
+      if (!cred) return respondError(-32602, `Credential not found: ${args.credential}`);
+      try {
+        const path = typeof args.http_path === "string" ? args.http_path : undefined;
+        const client = await connectMcp(env, userId, cred.id, path);
+        return respond({
+          content: [{ type: "text", text: JSON.stringify(await client.listTools(), null, 2) }],
+        });
+      } catch (err) {
+        return respondError(-32000, err instanceof Error ? err.message : String(err));
+      }
     }
 
     if (toolName === "read_data") {
@@ -976,7 +1023,7 @@ async function handleReadHttpDs(
 
   const url = config.baseUrl.replace(/\/$/, "") + path;
 
-  const resolvedHeaders = resolveHeaderTemplates(config.headers, config.variables);
+  const resolvedHeaders = await resolveHttpHeaders(config);
 
   let upstream: Response;
   try {
@@ -1229,7 +1276,7 @@ async function handleCreateLoadJob(
 
   const sourceType = typeof args.source_type === "string" ? args.source_type : "http";
   if (!VALID_SOURCE_TYPES.includes(sourceType as (typeof VALID_SOURCE_TYPES)[number])) {
-    return respondError(-32602, "source_type must be 'http' or 'google-sheets'");
+    return respondError(-32602, "source_type must be 'http', 'google-sheets' or 'mcp'");
   }
 
   const credentialArg = args.credential;
@@ -1238,7 +1285,7 @@ async function handleCreateLoadJob(
   }
   const cred = await getCredentialByNameOrId(env.DB, credentialArg.trim(), userId);
   if (!cred) return respondError(-32602, `Credential not found: ${credentialArg}`);
-  if (cred.type !== sourceType) {
+  if (!credentialMatches(sourceType, cred.type)) {
     return respondError(
       -32602,
       `Credential "${credentialArg}" is type '${cred.type}', but source_type is '${sourceType}'`,
@@ -1265,6 +1312,9 @@ async function handleCreateLoadJob(
     return respondError(-32602, "format must be json, ndjson, csv, or parquet");
   }
 
+  if (sourceType === "mcp" && !validateMcpSourceConfig(args.source_config)) {
+    return respondError(-32602, "source_config with a tool is required for source_type 'mcp'");
+  }
   if (sourceType === "google-sheets") {
     const configError = validateGoogleSheetsSourceConfig(args.source_config);
     if (configError) return respondError(-32602, configError);
@@ -1393,7 +1443,7 @@ async function handleUpdateLoadJob(
       typeof args.source_type !== "string" ||
       !VALID_SOURCE_TYPES.includes(args.source_type as (typeof VALID_SOURCE_TYPES)[number])
     ) {
-      return respondError(-32602, "source_type must be 'http' or 'google-sheets'");
+      return respondError(-32602, "source_type must be 'http', 'google-sheets' or 'mcp'");
     }
     patch.source_type = args.source_type;
     changed = true;
@@ -1473,11 +1523,18 @@ async function handleUpdateLoadJob(
       if (!credRow) return respondError(-32602, `Credential not found: ${patch.credential_id}`);
       credentialType = credRow.type;
     }
-    if (credentialType !== patch.source_type) {
+    if (!credentialMatches(patch.source_type!, credentialType)) {
       return respondError(
         -32602,
         `Credential is type '${credentialType}', but source_type is '${patch.source_type}'`,
       );
+    }
+    if (patch.source_type === "mcp") {
+      const raw =
+        "source_config" in args ? args.source_config : parseSourceConfig(existing.source_config);
+      if (!validateMcpSourceConfig(raw)) {
+        return respondError(-32602, "source_config with a tool is required for source_type 'mcp'");
+      }
     }
     if (patch.source_type === "google-sheets") {
       const rawSourceConfig =

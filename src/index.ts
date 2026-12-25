@@ -46,10 +46,17 @@ import {
   updateCredential,
   updateStorageBackend,
 } from "./db/settings.ts";
-import { decryptHttpConfig, resolveHeaderTemplates } from "./http-config.ts";
-import { validateDateRangeConfig, validatePaginationConfig } from "./loaders/config-types.ts";
+import { decryptHttpConfig, resolveHttpHeaders } from "./http-config.ts";
+import {
+  validateDateRangeConfig,
+  validateMcpSourceConfig,
+  validatePaginationConfig,
+} from "./loaders/config-types.ts";
 import { refreshGoogleAccessToken, runGoogleSheetsLoadJob } from "./loaders/google-sheets.ts";
 import { runHttpLoadJob } from "./loaders/http.ts";
+import { runMcpLoadJob } from "./loaders/mcp.ts";
+import { connectMcp } from "./mcp-client/connection.ts";
+import { completeMcpConnect, startMcpConnect } from "./mcp-client/oauth.ts";
 import { mcpHandler } from "./mcp/server.ts";
 import {
   fetchStorageUri,
@@ -180,7 +187,13 @@ app.on(["GET", "HEAD"], "/api/data-sources/obj/:token", async (c) => {
   const cleanPath = pathUrl.pathname + (pathUrl.search !== "?" ? pathUrl.search : "");
 
   const baseUrl = config.baseUrl.replace(/\/$/, "") + cleanPath;
-  const resolvedHeaders = resolveHeaderTemplates(config.headers, config.variables);
+  let resolvedHeaders: Record<string, string>;
+  try {
+    resolvedHeaders = await resolveHttpHeaders(config);
+  } catch (err) {
+    console.error(err);
+    return new Response("Token request failed", { status: 502 });
+  }
 
   function getAtPath(obj: unknown, path: string): unknown {
     return path.split(".").reduce<unknown>((cur, key) => {
@@ -267,7 +280,13 @@ app.post("/api/data-sources/:id/fetch", requireAuth, async (c) => {
   const path = typeof body.path === "string" ? body.path : "/";
   const method = typeof body.method === "string" ? body.method.toUpperCase() : "GET";
   const url = config.baseUrl.replace(/\/$/, "") + (path.startsWith("/") ? path : `/${path}`);
-  const resolvedHeaders = resolveHeaderTemplates(config.headers, config.variables);
+  let resolvedHeaders: Record<string, string>;
+  try {
+    resolvedHeaders = await resolveHttpHeaders(config);
+  } catch (err) {
+    console.error(err);
+    return new Response("Token request failed", { status: 502 });
+  }
 
   let upstream: Response;
   try {
@@ -328,6 +347,9 @@ app.get("/api/credentials/:id", requireAuth, async (c) => {
   } catch {
     // return empty config if decryption fails rather than erroring
   }
+  if (row.type === "mcp-oauth") {
+    config = { serverUrl: (config as { serverUrl?: string }).serverUrl };
+  }
   return c.json({ id: row.id, name: row.name, type: row.type, config });
 });
 
@@ -339,6 +361,9 @@ app.post("/api/credentials", requireAuth, async (c) => {
   }>();
   if (typeof body.name !== "string" || typeof body.type !== "string" || !body.config) {
     return c.json({ error: "name, type, and config are required" }, 400);
+  }
+  if (body.type === "mcp-oauth") {
+    return c.json({ error: "mcp-oauth credentials are created with /api/mcp-connect" }, 400);
   }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(body.name) || body.name.length > 64) {
     return c.json(
@@ -392,6 +417,12 @@ app.patch("/api/credentials/:id", requireAuth, async (c) => {
     return c.json({ error: "at least one of name or config must be provided" }, 400);
   }
 
+  if (opts.encryptedConfig) {
+    const current = await getCredentialConfig(c.env.DB, c.req.param("id"), c.get("userId"));
+    if (current?.type === "mcp-oauth") {
+      return c.json({ error: "reconnect an mcp-oauth credential to change it" }, 400);
+    }
+  }
   const updated = await updateCredential(c.env.DB, c.req.param("id"), c.get("userId"), opts);
   if (!updated) return c.json({ error: "not found" }, 404);
   return c.json({ id: c.req.param("id") });
@@ -423,6 +454,66 @@ app.post("/api/credentials/:id/test", requireAuth, async (c) => {
     return c.json({ ok: true });
   } catch (err) {
     return c.json({ ok: false, error: String(err) }, 502);
+  }
+});
+
+// ── MCP sources ───────────────────────────────────────────────────────────
+
+// Start signing in to an MCP server. The client opens authorization_url in a popup.
+app.post("/api/mcp-connect", requireAuth, async (c) => {
+  const body = await c.req.json<Record<string, unknown>>();
+  const { name, url, credential_id } = body;
+  if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) {
+    return c.json({ error: "name must be 1–64 letters, digits, '.', '_' or '-'" }, 400);
+  }
+  if (typeof url !== "string") return c.json({ error: "url is required" }, 400);
+  try {
+    const authorizationUrl = await startMcpConnect(c.env, c.get("userId"), {
+      name,
+      serverUrl: url,
+      redirectUri: `${new URL(c.req.url).origin}/connect/mcp/callback`,
+      credentialId: typeof credential_id === "string" ? credential_id : undefined,
+    });
+    return c.json({ authorization_url: authorizationUrl });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 502);
+  }
+});
+
+// The provider redirects the popup here. It only relays the code to the app that opened it;
+// the exchange happens in an authenticated request, so a code can't be bound to someone else.
+app.get("/connect/mcp/callback", (c) => {
+  const origin = c.env.ALLOWED_ORIGIN || new URL(c.req.url).origin;
+  const message = JSON.stringify({
+    type: "mcp-oauth-callback",
+    code: c.req.query("code") ?? null,
+    state: c.req.query("state") ?? null,
+    error: c.req.query("error") ?? null,
+  }).replace(/</g, "\\u003c");
+  return c.html(
+    `<!DOCTYPE html><title>Connecting</title><p>Returning to data-shack…</p>
+<script>try{window.opener.postMessage(${message},${JSON.stringify(origin)})}catch(e){}window.close()</script>`,
+  );
+});
+
+app.post("/api/mcp-connect/complete", requireAuth, async (c) => {
+  const body = await c.req.json<Record<string, unknown>>();
+  if (typeof body.state !== "string" || typeof body.code !== "string") {
+    return c.json({ error: "state and code are required" }, 400);
+  }
+  try {
+    return c.json(await completeMcpConnect(c.env, c.get("userId"), body.state, body.code), 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.get("/api/credentials/:id/mcp-tools", requireAuth, async (c) => {
+  try {
+    const client = await connectMcp(c.env, c.get("userId"), c.req.param("id"), c.req.query("path"));
+    return c.json({ tools: await client.listTools() });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 502);
   }
 });
 
@@ -664,6 +755,9 @@ app.post("/api/load-jobs", requireAuth, async (c) => {
   ) {
     return c.json({ error: "format must be json, ndjson, csv, or parquet" }, 400);
   }
+  if (body.source_type === "mcp" && !validateMcpSourceConfig(body.source_config)) {
+    return c.json({ error: "source_config with a tool is required for source_type 'mcp'" }, 400);
+  }
   let dateRangeConfig: string | null = null;
   if (body.date_range_config !== undefined && body.date_range_config !== null) {
     const parsed = validateDateRangeConfig(body.date_range_config);
@@ -756,6 +850,12 @@ app.patch("/api/load-jobs/:id", requireAuth, async (c) => {
   // Fetch the existing job to preserve source_type/source_config when not provided.
   const existingJob = await getLoadJob(c.env.DB, c.get("userId"), c.req.param("id"));
   if (!existingJob) return new Response("Not Found", { status: 404 });
+  if (
+    (body.source_type ?? existingJob.source_type) === "mcp" &&
+    !validateMcpSourceConfig(body.source_config ?? JSON.parse(existingJob.source_config ?? "null"))
+  ) {
+    return c.json({ error: "source_config with a tool is required for source_type 'mcp'" }, 400);
+  }
 
   // An omitted date_range_config / pagination_config keeps the stored value (clients that
   // don't know about them, like older UIs, must not wipe them on every save); an explicit
@@ -1310,7 +1410,9 @@ export default {
         }
         let triggeredJobIds: string[] = [];
         try {
-          if (job.source_type === "google-sheets") {
+          if (job.source_type === "mcp") {
+            ({ triggeredJobIds } = await runMcpLoadJob(job, env));
+          } else if (job.source_type === "google-sheets") {
             ({ triggeredJobIds } = await runGoogleSheetsLoadJob(job, env));
           } else {
             ({ triggeredJobIds } = await runHttpLoadJob(job, env));

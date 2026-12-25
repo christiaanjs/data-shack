@@ -1,6 +1,9 @@
 name = "data-shack"
 main = "src/index.ts"
 compatibility_date = "2025-05-06"
+# Lets load jobs fetch other Workers on the same workers.dev subdomain (e.g. an MCP source);
+# without it Cloudflare answers with error 1042.
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [observability.logs]
 enabled = true

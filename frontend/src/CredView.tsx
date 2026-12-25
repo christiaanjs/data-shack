@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { connectMcpServer } from "./mcpConnect.ts";
 import { WORKER_BASE, authHeaders } from "./wb-api.ts";
 import {
   KeyIcon,
@@ -11,7 +12,7 @@ import {
 } from "./wbIcons.tsx";
 import type { WbCredential, WbCtx, WbTab } from "./workbench-types.ts";
 
-const CREDENTIAL_TYPES = ["http", "google-sheets", "google_oauth", "generic_token"];
+const CREDENTIAL_TYPES = ["http", "google-sheets", "google_oauth", "generic_token", "mcp-oauth"];
 
 const HTTP_CONFIG_TEMPLATE = JSON.stringify(
   {
@@ -207,6 +208,24 @@ export function CredView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
     }
   }
 
+  const [mcpUrl, setMcpUrl] = useState("");
+
+  async function connectMcp() {
+    setSaving(true);
+    setSaveErr(null);
+    try {
+      const url = cred ? (cred.config as { serverUrl?: string }).serverUrl : mcpUrl.trim();
+      await connectMcpServer({ name: cred?.name ?? fName, url: url ?? "", credentialId: credId });
+      setSaveOk(true);
+      setTimeout(() => setSaveOk(false), 2500);
+      ctx.refreshData();
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : "Failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function reconnectGoogleSheets() {
     const name = cred?.name ?? (fName || "Google Sheets");
     const workerOrigin = new URL(WORKER_BASE || window.location.origin).origin;
@@ -324,6 +343,18 @@ export function CredView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
                   </button>
                 </>
               )}
+              {cred?.type === "mcp-oauth" && (
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  onClick={() => connectMcp().catch(() => {})}
+                  disabled={saving}
+                  title="Sign in to the MCP server again"
+                >
+                  <LinkIcon size={13} />
+                  Reconnect
+                </button>
+              )}
               {cred?.type === "http" && (
                 <button type="button" class="btn btn-ghost btn-sm" onClick={() => setMode("edit")}>
                   <SettingsIcon size={13} />
@@ -363,7 +394,18 @@ export function CredView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
               Connect Google
             </button>
           )}
-          {mode === "create" && fType !== "google-sheets" && (
+          {mode === "create" && fType === "mcp-oauth" && (
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              onClick={() => connectMcp().catch(() => {})}
+              disabled={saving || !fName.trim() || !mcpUrl.trim()}
+            >
+              {saving ? <span class="loading loading-xs" /> : <LinkIcon size={13} />}
+              Connect
+            </button>
+          )}
+          {mode === "create" && fType !== "google-sheets" && fType !== "mcp-oauth" && (
             <button
               type="button"
               class="btn btn-primary btn-sm"
@@ -445,7 +487,21 @@ export function CredView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
             </select>
           </fieldset>
 
-          {fType === "google-sheets" ? (
+          {fType === "mcp-oauth" ? (
+            <fieldset class="fieldset col-span-full">
+              <legend class="fieldset-legend">MCP server URL</legend>
+              <input
+                type="url"
+                class="input input-sm font-mono w-full"
+                value={mcpUrl}
+                onInput={(e) => setMcpUrl((e.target as HTMLInputElement).value)}
+                placeholder="https://example.com/mcp"
+              />
+              <span class="fieldset-label text-base-content/50 text-xs">
+                Click Connect to sign in. Servers that take an API key use an http credential.
+              </span>
+            </fieldset>
+          ) : fType === "google-sheets" ? (
             <div class="col-span-full">
               <p class="text-sm" style={dimStyle}>
                 Click <strong>Connect Google</strong> above to start the OAuth flow. A popup will

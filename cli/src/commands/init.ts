@@ -140,6 +140,8 @@ export async function initCommand(workerUrl: string, opts: { pull?: boolean }): 
 async function pullCredentials(api: ApiClient, state: State, cwd: string): Promise<void> {
   const { credentials } = await api.get<{ credentials: CredentialRow[] }>("/api/credentials");
   for (const cred of credentials) {
+    // OAuth sign-ins are created in the app; there is nothing to recreate them from.
+    if (cred.type === "mcp-oauth") continue;
     const detail = await api.get<{
       id: string;
       name: string;
