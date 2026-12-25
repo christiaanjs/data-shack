@@ -80,7 +80,15 @@ async function exchangeToken(
   });
   // The response body is not echoed: it can contain secrets.
   if (!res.ok) throw new Error(`Token request failed: ${res.status} ${res.statusText}`);
-  const body = (await res.json()) as Record<string, unknown>;
+  const text = (await res.text()).trim();
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    // Garmin answers with the bare token. Parse errors quote the input, so never surface them.
+    if (/^[\w.~+/=-]+$/.test(text)) return { token: text };
+    throw new Error("Token response is neither JSON nor a bare token");
+  }
   const token = body[auth.token_field];
   if (typeof token !== "string" || !token) {
     throw new Error(

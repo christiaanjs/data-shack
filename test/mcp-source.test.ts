@@ -174,6 +174,23 @@ describe("HTTP credential token auth", () => {
     expect(sent).toEqual(["seed-1", "rotated-1", "seed-2"]);
   });
 
+  it("accepts a bare token, and never quotes an unreadable response", async () => {
+    const config = (await decryptHttpConfig(
+      await encryptConfig(JSON.stringify(GARMIN_STYLE), env.JWT_SECRET),
+      env.JWT_SECRET,
+    ))!;
+    const ref = { env, userId: "usr_test", credentialId: "x" };
+
+    mockFetch(() => new Response("eyJhbGciOi.payload-1.sig_2\n"));
+    expect(await resolveHttpHeaders(config, ref)).toEqual({
+      Authorization: "Bearer eyJhbGciOi.payload-1.sig_2",
+    });
+
+    mockFetch(() => new Response("<html>secret-value</html>"));
+    const error = await resolveHttpHeaders(config, ref).catch((e: Error) => e.message);
+    expect(error).toBe("Token response is neither JSON nor a bare token");
+  });
+
   it("names the response fields when the token field is missing", async () => {
     mockFetch(() => Response.json({ accessToken: "secret-value" }));
     const config = await decryptHttpConfig(
