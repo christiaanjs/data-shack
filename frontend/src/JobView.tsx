@@ -53,7 +53,9 @@ function configSummaryRows(job: LoadJobFull): [string, string][] {
     cursor_path: string;
     data_path?: string;
   }>(job.pagination_config);
-  if (pag?.type === "offset" || pag?.type === "page") {
+  if (pag?.type === "single") {
+    rows.push(["Rows", pag.data_path ? `at ${pag.data_path}` : "whole response"]);
+  } else if (pag?.type === "offset" || pag?.type === "page") {
     const param = pag.type === "offset" ? pag.offset_param : pag.page_param;
     rows.push(["Pagination", `${pag.type}: ${param}, ${pag.limit} per page`]);
   } else if (pag) {
@@ -120,6 +122,8 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
   const [fDrFrom, setFDrFrom] = useState("start");
   const [fDrTo, setFDrTo] = useState("end");
   const [fDrFormat, setFDrFormat] = useState("iso_date");
+  // Set in config only; kept so that saving the form doesn't drop it.
+  const [fDrWindow, setFDrWindow] = useState<number | undefined>();
   const [fDrLookback, setFDrLookback] = useState("7");
   const [fPagOn, setFPagOn] = useState(false);
   const [fPagCursorParam, setFPagCursorParam] = useState("cursor");
@@ -175,19 +179,21 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
       param_to?: string;
       format: string;
       lookback_days: number;
+      window_days?: number;
     }>(j.date_range_config);
     setFDrOn(dr !== null);
     setFDrFrom(dr ? (dr.param_from ?? "") : "start");
     setFDrTo(dr ? (dr.param_to ?? "") : "end");
     setFDrFormat(dr?.format ?? "iso_date");
     setFDrLookback(String(dr?.lookback_days ?? 7));
+    setFDrWindow(dr?.window_days);
     const pag = parseConfig<{
       type?: string;
       cursor_param: string;
       cursor_path: string;
       data_path?: string;
     }>(j.pagination_config);
-    setFPagLocked(pag?.type === "offset" || pag?.type === "page");
+    setFPagLocked(["offset", "page", "single"].includes(pag?.type ?? ""));
     setFPagOn(pag !== null);
     setFPagCursorParam(pag?.cursor_param ?? "cursor");
     setFPagCursorPath(pag?.cursor_path ?? "cursor.next");
@@ -269,6 +275,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
             ...(fDrFrom || fDrTo ? { param_from: fDrFrom, param_to: fDrTo } : {}),
             format: fDrFormat,
             lookback_days: Number(fDrLookback),
+            window_days: fDrWindow,
           }
         : null;
       let mcpConfig: unknown;
@@ -569,9 +576,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
                 }}
               />
               <span class="text-sm font-medium">
-                {fPagLocked
-                  ? "Offset or page-number pagination (set in config)"
-                  : "Cursor pagination"}
+                {fPagLocked ? "Pagination set in config" : "Cursor pagination"}
               </span>
             </label>
             {fPagOn && !fPagLocked && (

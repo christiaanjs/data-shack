@@ -4,7 +4,7 @@ declare namespace Cloudflare {
     R2: R2Bucket;
     PROXY_CREDS_KV: KVNamespace;
     CATALOG: DurableObjectNamespace;
-    LOAD_JOB_QUEUE: Queue<{ jobId: string }>;
+    LOAD_JOB_QUEUE: Queue<{ jobId: string; lookbackDays?: number }>;
     DEV_TOKEN: string;
     DEV_USER_ID: string;
     ENABLE_OAUTH: string;

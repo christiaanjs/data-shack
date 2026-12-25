@@ -4,10 +4,14 @@ export interface DateRangeConfig {
   param_to?: string;
   format: "iso" | "iso_date" | "unix" | "unix_ms";
   lookback_days: number;
+  // For APIs that cap the range of one request: ask for at most this many days at a time.
+  window_days?: number;
 }
 
 export type PaginationConfig =
   | { type: "cursor"; cursor_param: string; cursor_path: string; data_path?: string }
+  // One request (per date window), keeping the rows at data_path.
+  | { type: "single"; data_path?: string }
   | { type: "page"; page_param: string; limit_param: string; limit: number; data_path?: string }
   | {
       type: "offset";
@@ -30,7 +34,10 @@ export function validateDateRangeConfig(raw: unknown): DateRangeConfig | null {
     !Number.isFinite(c.lookback_days)
   )
     return null;
+  const window = c.window_days;
+  if (window !== undefined && !(Number.isInteger(window) && (window as number) > 0)) return null;
   return {
+    ...(window !== undefined ? { window_days: window as number } : {}),
     ...(hasParams ? { param_from: c.param_from as string, param_to: c.param_to as string } : {}),
     format: c.format as DateRangeConfig["format"],
     lookback_days: c.lookback_days,
@@ -42,6 +49,7 @@ export function validatePaginationConfig(raw: unknown): PaginationConfig | null 
   const c = raw as Record<string, unknown>;
   if (c.data_path !== undefined && typeof c.data_path !== "string") return null;
   const data_path = typeof c.data_path === "string" ? c.data_path : undefined;
+  if (c.type === "single") return { type: "single", data_path };
   if (c.type === "offset" || c.type === "page") {
     const positionKey = c.type === "offset" ? "offset_param" : "page_param";
     const position = c[positionKey];
@@ -80,6 +88,27 @@ export function dateRangeValues(
 ): { from: string; to: string } {
   const start = new Date(now.getTime() - cfg.lookback_days * 86_400_000);
   return { from: formatDate(start, cfg.format), to: formatDate(now, cfg.format) };
+}
+
+// The whole range, or consecutive windows of window_days covering it, oldest first.
+export function dateWindows(
+  cfg: DateRangeConfig,
+  now: Date = new Date(),
+): { from: string; to: string }[] {
+  if (!cfg.window_days) return [dateRangeValues(cfg, now)];
+  const day = 86_400_000;
+  const windows: { from: string; to: string }[] = [];
+  let start = now.getTime() - cfg.lookback_days * day;
+  while (start <= now.getTime()) {
+    // Both ends are inclusive, so the next window starts the day after this one ends.
+    const end = Math.min(start + (cfg.window_days - 1) * day, now.getTime());
+    windows.push({
+      from: formatDate(new Date(start), cfg.format),
+      to: formatDate(new Date(end), cfg.format),
+    });
+    start = end + day;
+  }
+  return windows;
 }
 
 export function fillDatePlaceholders(text: string, range: { from: string; to: string }): string {

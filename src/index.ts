@@ -962,7 +962,22 @@ app.delete("/api/load-jobs/:id", requireAuth, async (c) => {
 app.post("/api/load-jobs/:id/trigger", requireAuth, async (c) => {
   const job = await getLoadJob(c.env.DB, c.get("userId"), c.req.param("id"));
   if (!job) return new Response("Not Found", { status: 404 });
-  await c.env.LOAD_JOB_QUEUE.send({ jobId: job.id });
+  // Optional { lookback_days } runs a one-off backfill over a longer window.
+  const body = await c.req.json<{ lookback_days?: unknown }>().catch(() => null);
+  const lookbackDays = body?.lookback_days;
+  if (lookbackDays !== undefined) {
+    const valid = Number.isInteger(lookbackDays) && (lookbackDays as number) > 0;
+    if (!valid || job.source_type !== "http" || !job.date_range_config) {
+      return c.json(
+        { error: "lookback_days needs a positive integer and an http job with a date range" },
+        400,
+      );
+    }
+  }
+  await c.env.LOAD_JOB_QUEUE.send({
+    jobId: job.id,
+    lookbackDays: lookbackDays as number | undefined,
+  });
   return c.json({ queued: true }, 202);
 });
 
@@ -1449,7 +1464,7 @@ export default {
     );
   },
 
-  async queue(batch: MessageBatch<{ jobId: string }>, env: Env) {
+  async queue(batch: MessageBatch<{ jobId: string; lookbackDays?: number }>, env: Env) {
     await Promise.allSettled(
       batch.messages.map(async (msg) => {
         const job = await getLoadJobById(env.DB, msg.body.jobId);
@@ -1464,7 +1479,9 @@ export default {
           } else if (job.source_type === "google-sheets") {
             ({ triggeredJobIds } = await runGoogleSheetsLoadJob(job, env));
           } else {
-            ({ triggeredJobIds } = await runHttpLoadJob(job, env));
+            ({ triggeredJobIds } = await runHttpLoadJob(job, env, {
+              lookbackDays: msg.body.lookbackDays,
+            }));
           }
         } catch (err) {
           const lastError = String(err);

@@ -5,7 +5,7 @@ import { r2BoundKey, signS3Request } from "../storage/resolve.ts";
 import type { Env } from "../types.ts";
 import {
   type PaginationConfig,
-  dateRangeValues,
+  dateWindows,
   fillDatePlaceholders,
   validateDateRangeConfig,
   validatePaginationConfig,
@@ -48,7 +48,13 @@ export function maxPages(env: Env): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 45;
 }
 
-export async function runHttpLoadJob(job: LoadJob, env: Env): Promise<LoadResult> {
+const MAX_WINDOWS = 400;
+
+export async function runHttpLoadJob(
+  job: LoadJob,
+  env: Env,
+  overrides: { lookbackDays?: number } = {},
+): Promise<LoadResult> {
   // 1. Fetch and decrypt HTTP credential
   const credRow = await getCredentialConfig(env.DB, job.credential_id, job.user_id);
   if (!credRow || credRow.type !== "http") {
@@ -59,19 +65,29 @@ export async function runHttpLoadJob(job: LoadJob, env: Env): Promise<LoadResult
     throw new Error(`Invalid HTTP config for credential: ${job.credential_id}`);
   }
 
-  // 2. Parse job config
-  const dateRangeCfg = parseJobConfig(job, "date_range_config", validateDateRangeConfig);
+  // 2. Parse job config. A backfill asks for a longer lookback than the job's own.
+  const storedRange = parseJobConfig(job, "date_range_config", validateDateRangeConfig);
+  const dateRangeCfg =
+    storedRange && overrides.lookbackDays !== undefined
+      ? { ...storedRange, lookback_days: overrides.lookbackDays }
+      : storedRange;
   const paginationCfg = parseJobConfig(job, "pagination_config", validatePaginationConfig);
-
-  // 3. Build the URL: {from}/{to} placeholders and/or date query params
-  const range = dateRangeCfg ? dateRangeValues(dateRangeCfg) : null;
-  const rawPath = range ? fillDatePlaceholders(job.http_path, range) : job.http_path;
-  const path = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
-  const urlObj = new URL(httpConfig.baseUrl.replace(/\/$/, "") + path);
-  if (range && dateRangeCfg?.param_from && dateRangeCfg.param_to) {
-    urlObj.searchParams.set(dateRangeCfg.param_from, range.from);
-    urlObj.searchParams.set(dateRangeCfg.param_to, range.to);
+  const windows = dateRangeCfg ? dateWindows(dateRangeCfg) : [null];
+  if (windows.length > MAX_WINDOWS) {
+    throw new Error(`Date range needs ${windows.length} requests; the limit is ${MAX_WINDOWS}`);
   }
+
+  // 3. Build a URL per window: {from}/{to} placeholders and/or date query params
+  const urls = windows.map((range) => {
+    const rawPath = range ? fillDatePlaceholders(job.http_path, range) : job.http_path;
+    const path = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+    const url = new URL(httpConfig.baseUrl.replace(/\/$/, "") + path);
+    if (range && dateRangeCfg?.param_from && dateRangeCfg.param_to) {
+      url.searchParams.set(dateRangeCfg.param_from, range.from);
+      url.searchParams.set(dateRangeCfg.param_to, range.to);
+    }
+    return url;
+  });
 
   // 4. Resolve header templates (fetching an access token if the credential needs one)
   const headers = await resolveHttpHeaders(httpConfig, {
@@ -80,13 +96,20 @@ export async function runHttpLoadJob(job: LoadJob, env: Env): Promise<LoadResult
     credentialId: job.credential_id,
   });
 
-  // 5. Execute: paginated or single-request
+  // 5. Execute. Rows are extracted when paginating or windowing; otherwise one raw response.
   let uri: string;
-  if (paginationCfg) {
-    const pages = fetchPages(urlObj, job.http_method, headers, paginationCfg, maxPages(env));
+  if (paginationCfg || dateRangeCfg?.window_days) {
+    if (job.format !== "json" && job.format !== "ndjson") {
+      throw new Error("Pagination and date windows need format json or ndjson");
+    }
+    const cfg = paginationCfg ?? { type: "single" as const };
+    const limit = maxPages(env);
+    const pages = (async function* () {
+      for (const url of urls) yield* fetchPages(url, job.http_method, headers, cfg, limit);
+    })();
     uri = await writePages(job, env, pages);
   } else {
-    let upstream = await fetch(urlObj.toString(), { method: job.http_method, headers });
+    let upstream = await fetch(urls[0]!.toString(), { method: job.http_method, headers });
     // 204 means "nothing for this period" (Garmin): load it as no rows.
     if (upstream.status === 204 && (job.format === "json" || job.format === "ndjson")) {
       upstream = new Response(job.format === "json" ? "[]" : "");
@@ -139,7 +162,7 @@ async function* fetchPages(
     } else if (cfg.type === "page") {
       pageUrl.searchParams.set(cfg.page_param, String(pageCount + 1));
       pageUrl.searchParams.set(cfg.limit_param, String(cfg.limit));
-    } else if (cursor) {
+    } else if (cfg.type === "cursor" && cursor) {
       pageUrl.searchParams.set(cfg.cursor_param, cursor);
     }
 
@@ -147,6 +170,8 @@ async function* fetchPages(
     if (!res.ok) {
       throw new Error(`Upstream HTTP error: ${res.status} ${res.statusText}`);
     }
+
+    if (res.status === 204) break;
 
     const json = await res.json<unknown>();
     const items = cfg.data_path ? getAtPath(json, cfg.data_path) : json;
@@ -158,6 +183,7 @@ async function* fetchPages(
 
     yield items;
 
+    if (cfg.type === "single") break;
     if (cfg.type === "offset") {
       if (items.length < cfg.limit) break;
       offset += items.length;

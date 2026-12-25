@@ -263,6 +263,44 @@ describe("HTTP credential token auth", () => {
     expect(sent[1]!.get("refresh_token")).toBe("refresh-1");
   });
 
+  it("backfills in date windows, keeping the rows from each reply", async () => {
+    const ranges: string[] = [];
+    mockFetch((url) => {
+      ranges.push(`${url.searchParams.get("startDate")}..${url.searchParams.get("endDate")}`);
+      // The oldest window has nothing.
+      if (ranges.length === 1) return new Response(null, { status: 204 });
+      return Response.json({ data: [{ n: ranges.length }] });
+    });
+    const cred = await insertCredential("http", {
+      baseUrl: "https://api.example.com",
+      headers: {},
+      variables: {},
+    });
+    const job = await makeJob(cred, {
+      http_path: "/days",
+      date_range_config: JSON.stringify({
+        param_from: "startDate",
+        param_to: "endDate",
+        format: "iso_date",
+        lookback_days: 7,
+        window_days: 31,
+      }),
+      pagination_config: JSON.stringify({ type: "single", data_path: "data" }),
+    });
+
+    const { uri } = await runHttpLoadJob(job, env, { lookbackDays: 69 });
+    expect(await readRows(uri)).toEqual([{ n: 2 }, { n: 3 }]);
+    expect(ranges).toHaveLength(3);
+    const days = ranges.map((r) => r.split("..").map((d) => Date.parse(d) / 86_400_000));
+    expect(days[0]![1]! - days[0]![0]!).toBe(30);
+    expect(days[1]![0]).toBe(days[0]![1]! + 1); // no gap, no overlap
+    expect(days[2]![1]! - days[0]![0]!).toBe(69);
+
+    ranges.length = 0;
+    await runHttpLoadJob(job, env);
+    expect(ranges).toHaveLength(1);
+  });
+
   it("loads a 204 reply as no rows", async () => {
     mockFetch(() => new Response(null, { status: 204 }));
     const cred = await insertCredential("http", {

@@ -758,7 +758,7 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
                           // This form can't express MCP jobs or offset or page-number paging.
                           disabled={
                             job.source_type === "mcp" ||
-                            /"type":"(offset|page)"/.test(job.pagination_config ?? "")
+                            /"type":"(offset|page|single)"/.test(job.pagination_config ?? "")
                           }
                           title={job.source_type === "mcp" ? "Edit in the workbench" : undefined}
                           onClick={() => openEdit(job)}

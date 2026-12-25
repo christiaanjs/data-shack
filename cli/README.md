@@ -202,6 +202,8 @@ pagination_config: { type: offset, offset_param: start, limit_param: limit, limi
 
 Add `authorize: { url, scope, params }` next to `rotate_variable` and the credential gets a **Connect** button in the workbench, so no refresh token has to be configured. Register `<worker url>/connect/mcp/callback` with the provider as the redirect URI.
 
+If the API caps the range of one request, add `window_days` to `date_range_config`; `pagination_config: { type: single, data_path: data }` keeps the rows of each reply. To backfill, trigger the job once with a longer lookback: `POST /api/load-jobs/:id/trigger` with `{"lookback_days": 3650}`.
+
 An MCP tool as the source. `credential` is an `http` credential whose `baseUrl` is the MCP endpoint, or an OAuth sign-in created in the workbench (type `mcp-oauth`):
 
 ```yaml
