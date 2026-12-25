@@ -110,7 +110,12 @@ export async function startMcpConnect(
     },
   );
   if (!registration.ok) {
-    throw new Error(`Client registration failed: ${registration.status}`);
+    const reason = (await registration.json().catch(() => ({}))) as { error_description?: string };
+    throw new Error(
+      `The server refused to register data-shack as a client (${registration.status}${
+        reason.error_description ? `: ${reason.error_description}` : ""
+      }). It may only accept apps it has approved.`,
+    );
   }
   const client = (await registration.json()) as { client_id: string; client_secret?: string };
 

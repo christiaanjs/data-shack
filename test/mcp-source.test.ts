@@ -283,6 +283,35 @@ describe("MCP OAuth connect", () => {
     expect(refreshCalls).toEqual(["r1"]);
   });
 
+  it("discovers a path-based issuer and reports a refused registration", async () => {
+    const asked: string[] = [];
+    mockFetch((url) => {
+      asked.push(url.pathname);
+      if (url.pathname === "/.well-known/oauth-protected-resource") {
+        return Response.json({ authorization_servers: ["https://www.example.com/mcp-issuer"] });
+      }
+      if (url.pathname === "/.well-known/oauth-authorization-server/mcp-issuer") {
+        return Response.json({
+          authorization_endpoint: "https://www.example.com/authorize",
+          token_endpoint: "https://www.example.com/token",
+          registration_endpoint: "https://www.example.com/register",
+        });
+      }
+      if (url.pathname === "/register") {
+        return Response.json({ error_description: "Unable to register client" }, { status: 400 });
+      }
+      return new Response("Forbidden", { status: 403 });
+    });
+    const res = await SELF.fetch("https://worker.test/api/mcp-connect", {
+      method: "POST",
+      headers: AUTH,
+      body: JSON.stringify({ name: "strava", url: "https://mcp.example.com/mcp" }),
+    });
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toContain("Unable to register client");
+    expect(asked).toContain("/.well-known/oauth-authorization-server/mcp-issuer");
+  });
+
   it("does not let another user's state be completed", async () => {
     await env.DB.prepare(
       "INSERT INTO mcp_oauth_states (state, user_id, data, expires_at) VALUES ('other', 'usr_someone_else', 'x', ?)",
