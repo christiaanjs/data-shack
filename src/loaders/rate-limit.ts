@@ -1,4 +1,4 @@
-const WAITS_SECONDS = [5, 20, 60];
+const WAITS_SECONDS = [10, 30, 60, 120];
 
 // fetch that waits out 429 Too Many Requests, honouring Retry-After up to a minute.
 export async function fetchRetrying429(url: string, init: RequestInit): Promise<Response> {

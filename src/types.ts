@@ -10,6 +10,7 @@ export interface Env {
   PROXY_CREDS_KV: KVNamespace;
   CATALOG: DurableObjectNamespace;
   SESSION_DO: DurableObjectNamespace;
+  WINDOW_PAUSE_MS?: string;
   LOAD_JOB_QUEUE: Queue<{ jobId: string; lookbackDays?: number }>;
   DEV_TOKEN: string;
   DEV_USER_ID: string;

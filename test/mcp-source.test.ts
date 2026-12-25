@@ -288,7 +288,11 @@ describe("HTTP credential token auth", () => {
       pagination_config: JSON.stringify({ type: "single", data_path: "data" }),
     });
 
-    const { uri } = await runHttpLoadJob(job, env, { lookbackDays: 69 });
+    const { uri } = await runHttpLoadJob(
+      job,
+      { ...env, WINDOW_PAUSE_MS: "0" },
+      { lookbackDays: 69 },
+    );
     expect(await readRows(uri)).toEqual([{ n: 2 }, { n: 3 }]);
     expect(ranges).toHaveLength(3);
     const days = ranges.map((r) => r.split("..").map((d) => Date.parse(d) / 86_400_000));

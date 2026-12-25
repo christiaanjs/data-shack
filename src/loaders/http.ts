@@ -105,8 +105,13 @@ export async function runHttpLoadJob(
     }
     const cfg = paginationCfg ?? { type: "single" as const };
     const limit = maxPages(env);
+    // A backfill is many requests in a row; spacing them keeps under the source's rate limit.
+    const pause = Number(env.WINDOW_PAUSE_MS ?? "2000");
     const pages = (async function* () {
-      for (const url of urls) yield* fetchPages(url, job.http_method, headers, cfg, limit);
+      for (const [i, url] of urls.entries()) {
+        if (i > 0 && pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+        yield* fetchPages(url, job.http_method, headers, cfg, limit);
+      }
     })();
     uri = await writePages(job, env, pages);
   } else {
