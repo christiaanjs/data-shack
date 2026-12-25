@@ -46,6 +46,7 @@ import {
   updateCredential,
   updateStorageBackend,
 } from "./db/settings.ts";
+import { completeHttpAuthorize, startHttpAuthorize } from "./http-authorize.ts";
 import { decryptHttpConfig, resolveHttpHeaders } from "./http-config.ts";
 import {
   validateDateRangeConfig,
@@ -497,6 +498,7 @@ app.get("/connect/mcp/callback", (c) => {
     code: c.req.query("code") ?? null,
     state: c.req.query("state") ?? null,
     error: c.req.query("error") ?? null,
+    scope: c.req.query("scope") ?? null,
   }).replace(/</g, "\\u003c");
   return c.html(
     `<!DOCTYPE html><title>Connecting</title><p>Returning to data-shack…</p>
@@ -511,6 +513,45 @@ app.post("/api/mcp-connect/complete", requireAuth, async (c) => {
   }
   try {
     return c.json(await completeMcpConnect(c.env, c.get("userId"), body.state, body.code), 201);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// Sign in for an http credential with auth.authorize; same popup and callback as above.
+async function loadHttpCredential(env: Env, userId: string, id: string) {
+  const row = await getCredentialConfig(env.DB, id, userId);
+  if (row?.type !== "http") return null;
+  return decryptHttpConfig(row.encrypted_config, env.JWT_SECRET);
+}
+
+app.post("/api/credentials/:id/authorize", requireAuth, async (c) => {
+  const ref = { env: c.env, userId: c.get("userId"), credentialId: c.req.param("id") };
+  const config = await loadHttpCredential(c.env, ref.userId, ref.credentialId);
+  if (!config) return c.json({ error: "HTTP credential not found" }, 404);
+  try {
+    const redirectUri = `${new URL(c.req.url).origin}/connect/mcp/callback`;
+    return c.json({ authorization_url: await startHttpAuthorize(config, ref, redirectUri) });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post("/api/credentials/:id/authorize/complete", requireAuth, async (c) => {
+  const { state, code, scope } = await c.req.json<Record<string, unknown>>();
+  if (typeof state !== "string" || typeof code !== "string") {
+    return c.json({ error: "state and code are required" }, 400);
+  }
+  const ref = { env: c.env, userId: c.get("userId"), credentialId: c.req.param("id") };
+  const config = await loadHttpCredential(c.env, ref.userId, ref.credentialId);
+  if (!config) return c.json({ error: "HTTP credential not found" }, 404);
+  try {
+    await completeHttpAuthorize(config, ref, {
+      state,
+      code,
+      scope: typeof scope === "string" ? scope : undefined,
+    });
+    return c.json({ id: ref.credentialId });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }

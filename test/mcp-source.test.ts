@@ -191,6 +191,78 @@ describe("HTTP credential token auth", () => {
     expect(error).toBe("Token response is neither JSON nor a bare token");
   });
 
+  it("signs in from the web app, then refreshes with the saved token", async () => {
+    const sent: URLSearchParams[] = [];
+    mockFetch(async (url, req) => {
+      if (url.pathname === "/token") {
+        sent.push(new URLSearchParams(await req.text()));
+        return Response.json({ access_token: "tok", refresh_token: `refresh-${sent.length}` });
+      }
+      return Response.json([]);
+    });
+    const cred = await insertCredential("http", {
+      baseUrl: "https://api.example.com",
+      headers: { Authorization: "Bearer {{access_token}}" },
+      variables: { clientId: "42", clientSecret: "shh" },
+      auth: {
+        url: "https://api.example.com/token",
+        form: {
+          grant_type: "refresh_token",
+          client_id: "{{clientId}}",
+          client_secret: "{{clientSecret}}",
+          refresh_token: "{{refreshToken}}",
+        },
+        rotate_variable: "refreshToken",
+        authorize: {
+          url: "https://provider.example.com/authorize",
+          scope: "activity:read_all",
+          params: { approval_prompt: "force" },
+        },
+      },
+    });
+    const job = await makeJob(cred, { http_path: "/a", format: "json" });
+    await expect(runHttpLoadJob(job, env)).rejects.toThrow("Not signed in yet");
+
+    const post = (path: string, body: unknown) =>
+      SELF.fetch(`https://worker.test/api/credentials/${cred}/${path}`, {
+        method: "POST",
+        headers: AUTH,
+        body: JSON.stringify(body),
+      });
+    const start = async () => {
+      const res = await post("authorize", {});
+      const { authorization_url } = (await res.json()) as { authorization_url: string };
+      return new URL(authorization_url);
+    };
+
+    const url = await start();
+    expect(url.searchParams.get("client_id")).toBe("42");
+    expect(url.searchParams.get("scope")).toBe("activity:read_all");
+    expect(url.searchParams.get("approval_prompt")).toBe("force");
+    expect(url.searchParams.get("redirect_uri")).toBe("https://worker.test/connect/mcp/callback");
+    expect(url.toString()).not.toContain("shh");
+
+    const refused = await post("authorize/complete", {
+      state: url.searchParams.get("state"),
+      code: "c1",
+      scope: "read",
+    });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain("activity:read_all");
+
+    const state = (await start()).searchParams.get("state");
+    const reply = { state, code: "c2", scope: "read,activity:read_all" };
+    expect((await post("authorize/complete", reply)).status).toBe(200);
+    expect((await post("authorize/complete", reply)).status).toBe(400); // single use
+    expect(sent[0]!.get("grant_type")).toBe("authorization_code");
+    expect(sent[0]!.get("code")).toBe("c2");
+    expect(sent[0]!.get("client_secret")).toBe("shh");
+    expect(sent[0]!.has("refresh_token")).toBe(false);
+
+    await runHttpLoadJob(job, env);
+    expect(sent[1]!.get("refresh_token")).toBe("refresh-1");
+  });
+
   it("loads a 204 reply as no rows", async () => {
     mockFetch(() => new Response(null, { status: 204 }));
     const cred = await insertCredential("http", {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { connectMcpServer } from "./mcpConnect.ts";
+import { connectHttpCredential, connectMcpServer } from "./mcpConnect.ts";
 import { WORKER_BASE, authHeaders } from "./wb-api.ts";
 import {
   KeyIcon,
@@ -226,6 +226,25 @@ export function CredView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
     }
   }
 
+  const canSignIn =
+    cred?.type === "http" &&
+    Boolean((cred.config as { auth?: { authorize?: unknown } } | null)?.auth?.authorize);
+
+  async function connectHttp() {
+    if (!credId) return;
+    setSaving(true);
+    setSaveErr(null);
+    try {
+      await connectHttpCredential(credId);
+      setSaveOk(true);
+      setTimeout(() => setSaveOk(false), 2500);
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : "Failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function reconnectGoogleSheets() {
     const name = cred?.name ?? (fName || "Google Sheets");
     const workerOrigin = new URL(WORKER_BASE || window.location.origin).origin;
@@ -353,6 +372,18 @@ export function CredView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
                 >
                   <LinkIcon size={13} />
                   Reconnect
+                </button>
+              )}
+              {canSignIn && (
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  onClick={() => connectHttp().catch(() => {})}
+                  disabled={saving}
+                  title="Sign in at the provider and save its token"
+                >
+                  {saving ? <span class="loading loading-xs" /> : <LinkIcon size={13} />}
+                  Connect
                 </button>
               )}
               {cred?.type === "http" && (

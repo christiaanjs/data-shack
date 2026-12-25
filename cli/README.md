@@ -200,6 +200,8 @@ pagination_config: { type: offset, offset_param: start, limit_param: limit, limi
 
 `{ type: page, page_param: page, limit_param: per_page, limit: 200 }` pages by page number instead. If the token endpoint replaces refresh tokens (Strava), add `rotate_variable: <variable name>` to `auth` and data-shack saves each new one.
 
+Add `authorize: { url, scope, params }` next to `rotate_variable` and the credential gets a **Connect** button in the workbench, so no refresh token has to be configured. Register `<worker url>/connect/mcp/callback` with the provider as the redirect URI.
+
 An MCP tool as the source. `credential` is an `http` credential whose `baseUrl` is the MCP endpoint, or an OAuth sign-in created in the workbench (type `mcp-oauth`):
 
 ```yaml

@@ -29,6 +29,8 @@ export interface HttpAuthConfig {
   // Variable holding a refresh token that the server may replace (Strava). The replacement
   // arrives as `refresh_token` in the token response and is saved for the next run.
   rotate_variable?: string;
+  // Lets the person sign in from the web app to obtain that refresh token.
+  authorize?: { url: string; scope?: string; params?: Record<string, string> };
 }
 
 export interface HttpConfig {
@@ -48,11 +50,30 @@ function stringRecord(raw: unknown): Record<string, string> {
   return out;
 }
 
-function parseAuth(raw: unknown): HttpAuthConfig | null {
+function parseAuthorize(raw: unknown): HttpAuthConfig["authorize"] | null {
   if (typeof raw !== "object" || raw === null) return null;
   const a = raw as Record<string, unknown>;
   if (typeof a.url !== "string" || !a.url.startsWith("https://")) return null;
   return {
+    url: a.url,
+    scope: typeof a.scope === "string" ? a.scope : undefined,
+    params: stringRecord(a.params),
+  };
+}
+
+function parseAuth(raw: unknown): HttpAuthConfig | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const a = raw as Record<string, unknown>;
+  if (typeof a.url !== "string" || !a.url.startsWith("https://")) return null;
+  let authorize: HttpAuthConfig["authorize"];
+  if (a.authorize !== undefined) {
+    // Signing in only makes sense if there is a variable to keep the result in.
+    const parsed = parseAuthorize(a.authorize);
+    if (!parsed || typeof a.rotate_variable !== "string") return null;
+    authorize = parsed;
+  }
+  return {
+    authorize,
     url: a.url,
     method: a.method === "GET" ? "GET" : "POST",
     headers: stringRecord(a.headers),
@@ -101,47 +122,18 @@ async function exchangeToken(
   };
 }
 
-async function sha256(text: string): Promise<string> {
+export async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// The saved token is tied to the configured one it descends from, so re-applying an old
-// config keeps the newer token, while entering a new one replaces it.
-async function exchangeRotating(
-  auth: HttpAuthConfig,
-  variables: Record<string, string>,
-  name: string,
-  ref: CredentialRef,
-): Promise<string> {
-  const { env, userId, credentialId } = ref;
+// One token exchange per credential at a time, so a refresh token is never spent twice.
+export async function withRefreshLock<T>(ref: CredentialRef, run: () => Promise<T>): Promise<T> {
+  const { env, credentialId } = ref;
   for (let attempt = 0; attempt < 40; attempt++) {
     if (await acquireRefreshLock(env.DB, credentialId, Date.now() + 30_000)) {
       try {
-        const configured = variables[name] ?? "";
-        const seed = await sha256(configured);
-        const stored = await getRotatedState(env.DB, credentialId, userId);
-        const state = stored
-          ? (JSON.parse(await decryptConfig(stored, env.JWT_SECRET)) as {
-              seed: string;
-              value: string;
-            })
-          : null;
-        const current = state?.seed === seed ? state.value : configured;
-        const { token, refreshToken } = await exchangeToken(auth, {
-          ...variables,
-          [name]: current,
-        });
-        if (refreshToken && refreshToken !== current) {
-          const next = JSON.stringify({ seed, value: refreshToken });
-          await setRotatedState(
-            env.DB,
-            credentialId,
-            userId,
-            await encryptConfig(next, env.JWT_SECRET),
-          );
-        }
-        return token;
+        return await run();
       } finally {
         await releaseRefreshLock(env.DB, credentialId);
       }
@@ -149,6 +141,50 @@ async function exchangeRotating(
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error("Timed out waiting for another token refresh");
+}
+
+// The saved token is tied to the configured one it descends from (often none at all), so
+// re-applying an old config keeps the newer token, while entering a new one replaces it.
+export async function saveRefreshToken(
+  ref: CredentialRef,
+  configured: string,
+  value: string,
+): Promise<void> {
+  const state = JSON.stringify({ seed: await sha256(configured), value });
+  await setRotatedState(
+    ref.env.DB,
+    ref.credentialId,
+    ref.userId,
+    await encryptConfig(state, ref.env.JWT_SECRET),
+  );
+}
+
+async function exchangeRotating(
+  auth: HttpAuthConfig,
+  variables: Record<string, string>,
+  name: string,
+  ref: CredentialRef,
+): Promise<string> {
+  const { env, userId, credentialId } = ref;
+  return withRefreshLock(ref, async () => {
+    const configured = variables[name] ?? "";
+    const stored = await getRotatedState(env.DB, credentialId, userId);
+    const state = stored
+      ? (JSON.parse(await decryptConfig(stored, env.JWT_SECRET)) as {
+          seed: string;
+          value: string;
+        })
+      : null;
+    const current = state?.seed === (await sha256(configured)) ? state.value : configured;
+    if (!current && auth.authorize) {
+      throw new Error("Not signed in yet: open the credential and click Connect");
+    }
+    const { token, refreshToken } = await exchangeToken(auth, { ...variables, [name]: current });
+    if (refreshToken && refreshToken !== current) {
+      await saveRefreshToken(ref, configured, refreshToken);
+    }
+    return token;
+  });
 }
 
 export async function resolveHttpHeaders(
