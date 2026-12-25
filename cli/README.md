@@ -198,6 +198,8 @@ pagination_config: { type: offset, offset_param: start, limit_param: limit, limi
 # or put the dates in the path: /hrv/daily/{from}/{to} with { format: iso_date, lookback_days: 7 }
 ```
 
+`{ type: page, page_param: page, limit_param: per_page, limit: 200 }` pages by page number instead. If the token endpoint replaces refresh tokens (Strava), add `rotate_variable: <variable name>` to `auth` and data-shack saves each new one.
+
 An MCP tool as the source. `credential` is an `http` credential whose `baseUrl` is the MCP endpoint, or an OAuth sign-in created in the workbench (type `mcp-oauth`):
 
 ```yaml

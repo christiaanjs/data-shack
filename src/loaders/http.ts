@@ -74,7 +74,11 @@ export async function runHttpLoadJob(job: LoadJob, env: Env): Promise<LoadResult
   }
 
   // 4. Resolve header templates (fetching an access token if the credential needs one)
-  const headers = await resolveHttpHeaders(httpConfig);
+  const headers = await resolveHttpHeaders(httpConfig, {
+    env,
+    userId: job.user_id,
+    credentialId: job.credential_id,
+  });
 
   // 5. Execute: paginated or single-request
   let uri: string;
@@ -128,6 +132,9 @@ async function* fetchPages(
     if (cfg.type === "offset") {
       pageUrl.searchParams.set(cfg.offset_param, String(offset));
       pageUrl.searchParams.set(cfg.limit_param, String(cfg.limit));
+    } else if (cfg.type === "page") {
+      pageUrl.searchParams.set(cfg.page_param, String(pageCount + 1));
+      pageUrl.searchParams.set(cfg.limit_param, String(cfg.limit));
     } else if (cursor) {
       pageUrl.searchParams.set(cfg.cursor_param, cursor);
     }
@@ -150,6 +157,9 @@ async function* fetchPages(
     if (cfg.type === "offset") {
       if (items.length < cfg.limit) break;
       offset += items.length;
+    } else if (cfg.type === "page") {
+      // Some APIs (Strava) return short pages before the last one, so stop on an empty page.
+      if (items.length === 0) break;
     } else {
       const next = getAtPath(json, cfg.cursor_path);
       if (!next || typeof next !== "string") break;

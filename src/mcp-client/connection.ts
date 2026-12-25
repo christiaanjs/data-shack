@@ -24,7 +24,7 @@ export async function connectMcp(
     if (!config) throw new Error(`Invalid HTTP config for credential: ${credentialId}`);
     const suffix = path === "/" || !path ? "" : `/${path.replace(/^\//, "")}`;
     const url = suffix ? config.baseUrl.replace(/\/$/, "") + suffix : config.baseUrl;
-    client = new McpClient(url, await resolveHttpHeaders(config));
+    client = new McpClient(url, await resolveHttpHeaders(config, { env, userId, credentialId }));
   } else {
     throw new Error(`Credential type '${row.type}' cannot be used for MCP`);
   }

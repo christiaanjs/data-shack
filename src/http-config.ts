@@ -1,4 +1,11 @@
-import { decryptConfig } from "./crypto.ts";
+import { decryptConfig, encryptConfig } from "./crypto.ts";
+import {
+  acquireRefreshLock,
+  getRotatedState,
+  releaseRefreshLock,
+  setRotatedState,
+} from "./db/mcp-oauth.ts";
+import type { Env } from "./types.ts";
 
 export function resolveHeaderTemplates(
   headers: Record<string, string>,
@@ -19,6 +26,9 @@ export interface HttpAuthConfig {
   headers: Record<string, string>;
   form?: Record<string, string>;
   token_field: string;
+  // Variable holding a refresh token that the server may replace (Strava). The replacement
+  // arrives as `refresh_token` in the token response and is saved for the next run.
+  rotate_variable?: string;
 }
 
 export interface HttpConfig {
@@ -48,13 +58,21 @@ function parseAuth(raw: unknown): HttpAuthConfig | null {
     headers: stringRecord(a.headers),
     form: a.form === undefined ? undefined : stringRecord(a.form),
     token_field: typeof a.token_field === "string" ? a.token_field : "access_token",
+    rotate_variable: typeof a.rotate_variable === "string" ? a.rotate_variable : undefined,
   };
 }
 
-export async function resolveHttpHeaders(config: HttpConfig): Promise<Record<string, string>> {
-  const { auth, variables } = config;
-  if (!auth) return resolveHeaderTemplates(config.headers, variables);
+// Identifies the stored credential, so a rotated refresh token can be saved against it.
+export interface CredentialRef {
+  env: Env;
+  userId: string;
+  credentialId: string;
+}
 
+async function exchangeToken(
+  auth: HttpAuthConfig,
+  variables: Record<string, string>,
+): Promise<{ token: string; refreshToken?: string }> {
   const res = await fetch(auth.url, {
     method: auth.method,
     headers: resolveHeaderTemplates(auth.headers, variables),
@@ -69,6 +87,72 @@ export async function resolveHttpHeaders(config: HttpConfig): Promise<Record<str
       `Token response has no "${auth.token_field}" field (fields: ${Object.keys(body).join(", ")})`,
     );
   }
+  return {
+    token,
+    refreshToken: typeof body.refresh_token === "string" ? body.refresh_token : undefined,
+  };
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// The saved token is tied to the configured one it descends from, so re-applying an old
+// config keeps the newer token, while entering a new one replaces it.
+async function exchangeRotating(
+  auth: HttpAuthConfig,
+  variables: Record<string, string>,
+  name: string,
+  ref: CredentialRef,
+): Promise<string> {
+  const { env, userId, credentialId } = ref;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    if (await acquireRefreshLock(env.DB, credentialId, Date.now() + 30_000)) {
+      try {
+        const configured = variables[name] ?? "";
+        const seed = await sha256(configured);
+        const stored = await getRotatedState(env.DB, credentialId, userId);
+        const state = stored
+          ? (JSON.parse(await decryptConfig(stored, env.JWT_SECRET)) as {
+              seed: string;
+              value: string;
+            })
+          : null;
+        const current = state?.seed === seed ? state.value : configured;
+        const { token, refreshToken } = await exchangeToken(auth, {
+          ...variables,
+          [name]: current,
+        });
+        if (refreshToken && refreshToken !== current) {
+          const next = JSON.stringify({ seed, value: refreshToken });
+          await setRotatedState(
+            env.DB,
+            credentialId,
+            userId,
+            await encryptConfig(next, env.JWT_SECRET),
+          );
+        }
+        return token;
+      } finally {
+        await releaseRefreshLock(env.DB, credentialId);
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Timed out waiting for another token refresh");
+}
+
+export async function resolveHttpHeaders(
+  config: HttpConfig,
+  ref: CredentialRef,
+): Promise<Record<string, string>> {
+  const { auth, variables } = config;
+  if (!auth) return resolveHeaderTemplates(config.headers, variables);
+
+  const token = auth.rotate_variable
+    ? await exchangeRotating(auth, variables, auth.rotate_variable, ref)
+    : (await exchangeToken(auth, variables)).token;
   return resolveHeaderTemplates(config.headers, { ...variables, access_token: token });
 }
 

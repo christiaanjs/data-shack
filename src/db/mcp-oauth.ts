@@ -44,3 +44,27 @@ export async function releaseRefreshLock(db: D1Database, credentialId: string): 
     .bind(credentialId)
     .run();
 }
+
+export async function getRotatedState(
+  db: D1Database,
+  credentialId: string,
+  userId: string,
+): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT rotated_state FROM credentials WHERE id = ? AND user_id = ?")
+    .bind(credentialId, userId)
+    .first<{ rotated_state: string | null }>();
+  return row?.rotated_state ?? null;
+}
+
+export async function setRotatedState(
+  db: D1Database,
+  credentialId: string,
+  userId: string,
+  state: string,
+): Promise<void> {
+  await db
+    .prepare("UPDATE credentials SET rotated_state = ? WHERE id = ? AND user_id = ?")
+    .bind(state, credentialId, userId)
+    .run();
+}

@@ -55,7 +55,7 @@ A personal data integration platform built on Cloudflare that brings your data t
 | Workbench SQL editor: CodeMirror 6 with catalog-seeded autocomplete, per-kind tab views (SQL, table, transform, dashboard, credential, backend, job) | ✅ Done |
 | Workbench dashboard editor: create/edit/delete dashboards with JS artifact + SQL query editors and sandboxed live preview | ✅ Done |
 | MCP job management: full CRUD + trigger for load jobs and transform jobs, plus trigger CRUD — `list/create/update/delete/trigger_load_job`, `set_load_job_enabled`, `list/create/update/delete/trigger_transform_job`, `list/create/delete_trigger` | ✅ Done |
-| Token auth for HTTP data sources (`auth` block → `{{access_token}}`), offset pagination, `{from}`/`{to}` date placeholders | ✅ Done |
+| Token auth for HTTP data sources (`auth` block → `{{access_token}}`), offset and page-number pagination, rotating refresh tokens, `{from}`/`{to}` date placeholders | ✅ Done |
 | MCP load jobs: call a tool on a remote MCP server (API key, token or OAuth sign-in) and load the rows | ✅ Done |
 
 Open issues are tracked via `bd list` (Beads issue tracker).

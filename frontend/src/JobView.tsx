@@ -47,13 +47,15 @@ function configSummaryRows(job: LoadJobFull): [string, string][] {
   const pag = parseConfig<{
     type?: string;
     offset_param?: string;
+    page_param?: string;
     limit?: number;
     cursor_param: string;
     cursor_path: string;
     data_path?: string;
   }>(job.pagination_config);
-  if (pag?.type === "offset") {
-    rows.push(["Pagination", `offset: ${pag.offset_param}, ${pag.limit} per page`]);
+  if (pag?.type === "offset" || pag?.type === "page") {
+    const param = pag.type === "offset" ? pag.offset_param : pag.page_param;
+    rows.push(["Pagination", `${pag.type}: ${param}, ${pag.limit} per page`]);
   } else if (pag) {
     rows.push([
       "Pagination",
@@ -185,7 +187,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
       cursor_path: string;
       data_path?: string;
     }>(j.pagination_config);
-    setFPagLocked(pag?.type === "offset");
+    setFPagLocked(pag?.type === "offset" || pag?.type === "page");
     setFPagOn(pag !== null);
     setFPagCursorParam(pag?.cursor_param ?? "cursor");
     setFPagCursorPath(pag?.cursor_path ?? "cursor.next");
@@ -567,7 +569,9 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
                 }}
               />
               <span class="text-sm font-medium">
-                {fPagLocked ? "Offset pagination (set in config)" : "Cursor pagination"}
+                {fPagLocked
+                  ? "Offset or page-number pagination (set in config)"
+                  : "Cursor pagination"}
               </span>
             </label>
             {fPagOn && !fPagLocked && (

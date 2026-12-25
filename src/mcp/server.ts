@@ -313,7 +313,7 @@ const TOOLS: Tool[] = [
         pagination_config: {
           type: "object",
           description:
-            "Optional pagination for http sources: { type: 'cursor', cursor_param, cursor_path, data_path? } or { type: 'offset', offset_param, limit_param, limit, data_path? }. Requires format json or ndjson.",
+            "Optional pagination for http sources: { type: 'cursor', cursor_param, cursor_path, data_path? } or { type: 'offset', offset_param, limit_param, limit, data_path? } or { type: 'page', page_param, limit_param, limit, data_path? }. Requires format json or ndjson.",
         },
       },
       required: ["name", "table_name", "credential", "storage_backend"],
@@ -1023,7 +1023,7 @@ async function handleReadHttpDs(
 
   const url = config.baseUrl.replace(/\/$/, "") + path;
 
-  const resolvedHeaders = await resolveHttpHeaders(config);
+  const resolvedHeaders = await resolveHttpHeaders(config, { env, userId, credentialId: row.id });
 
   let upstream: Response;
   try {

@@ -125,13 +125,66 @@ describe("HTTP credential token auth", () => {
     expect(seen[1]).toContain("start=2");
   });
 
+  it("saves a rotated refresh token and pages by page number", async () => {
+    const sent: string[] = [];
+    const pages: string[] = [];
+    let issued = 0;
+    mockFetch(async (url, req) => {
+      if (url.pathname === "/token") {
+        sent.push(new URLSearchParams(await req.text()).get("refresh_token")!);
+        issued++;
+        return Response.json({ access_token: "tok", refresh_token: `rotated-${issued}` });
+      }
+      pages.push(url.searchParams.get("page")!);
+      // A short first page must not end the loop.
+      return Response.json(url.searchParams.get("page") === "1" ? [{ n: 1 }] : []);
+    });
+
+    const config = {
+      baseUrl: "https://api.example.com",
+      headers: { Authorization: "Bearer {{access_token}}" },
+      variables: { refreshToken: "seed-1" },
+      auth: {
+        url: "https://api.example.com/token",
+        form: { grant_type: "refresh_token", refresh_token: "{{refreshToken}}" },
+        rotate_variable: "refreshToken",
+      },
+    };
+    const cred = await insertCredential("http", config);
+    const job = await makeJob(cred, {
+      http_path: "/activities",
+      pagination_config: JSON.stringify({
+        type: "page",
+        page_param: "page",
+        limit_param: "per_page",
+        limit: 200,
+      }),
+    });
+    const { uri } = await runHttpLoadJob(job, env);
+    expect(await readRows(uri)).toEqual([{ n: 1 }]);
+    expect(pages).toEqual(["1", "2"]);
+    await runHttpLoadJob(job, env);
+
+    // A token entered by hand replaces the saved one.
+    const next = { ...config, variables: { refreshToken: "seed-2" } };
+    await env.DB.prepare("UPDATE credentials SET encrypted_config = ? WHERE id = ?")
+      .bind(await encryptConfig(JSON.stringify(next), env.JWT_SECRET), cred)
+      .run();
+    await runHttpLoadJob(job, env);
+    expect(sent).toEqual(["seed-1", "rotated-1", "seed-2"]);
+  });
+
   it("names the response fields when the token field is missing", async () => {
     mockFetch(() => Response.json({ accessToken: "secret-value" }));
     const config = await decryptHttpConfig(
       await encryptConfig(JSON.stringify(GARMIN_STYLE), env.JWT_SECRET),
       env.JWT_SECRET,
     );
-    const error = await resolveHttpHeaders(config!).catch((e: Error) => e.message);
+    const error = await resolveHttpHeaders(config!, {
+      env,
+      userId: "usr_test",
+      credentialId: "x",
+    }).catch((e: Error) => e.message);
     expect(error).toContain("fields: accessToken");
     expect(error).not.toContain("secret-value");
   });

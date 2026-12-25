@@ -8,6 +8,7 @@ export interface DateRangeConfig {
 
 export type PaginationConfig =
   | { type: "cursor"; cursor_param: string; cursor_path: string; data_path?: string }
+  | { type: "page"; page_param: string; limit_param: string; limit: number; data_path?: string }
   | {
       type: "offset";
       offset_param: string;
@@ -41,17 +42,16 @@ export function validatePaginationConfig(raw: unknown): PaginationConfig | null 
   const c = raw as Record<string, unknown>;
   if (c.data_path !== undefined && typeof c.data_path !== "string") return null;
   const data_path = typeof c.data_path === "string" ? c.data_path : undefined;
-  if (c.type === "offset") {
-    if (typeof c.offset_param !== "string" || !c.offset_param) return null;
+  if (c.type === "offset" || c.type === "page") {
+    const positionKey = c.type === "offset" ? "offset_param" : "page_param";
+    const position = c[positionKey];
+    if (typeof position !== "string" || !position) return null;
     if (typeof c.limit_param !== "string" || !c.limit_param) return null;
     if (typeof c.limit !== "number" || !Number.isInteger(c.limit) || c.limit < 1) return null;
-    return {
-      type: "offset",
-      offset_param: c.offset_param,
-      limit_param: c.limit_param,
-      limit: c.limit,
-      data_path,
-    };
+    const rest = { limit_param: c.limit_param, limit: c.limit, data_path };
+    return c.type === "offset"
+      ? { type: "offset", offset_param: position, ...rest }
+      : { type: "page", page_param: position, ...rest };
   }
   if (c.type !== "cursor") return null;
   if (typeof c.cursor_param !== "string" || !c.cursor_param) return null;

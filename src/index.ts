@@ -189,7 +189,11 @@ app.on(["GET", "HEAD"], "/api/data-sources/obj/:token", async (c) => {
   const baseUrl = config.baseUrl.replace(/\/$/, "") + cleanPath;
   let resolvedHeaders: Record<string, string>;
   try {
-    resolvedHeaders = await resolveHttpHeaders(config);
+    resolvedHeaders = await resolveHttpHeaders(config, {
+      env: c.env,
+      userId: payload.u,
+      credentialId: row.id,
+    });
   } catch (err) {
     console.error(err);
     return new Response("Token request failed", { status: 502 });
@@ -282,7 +286,11 @@ app.post("/api/data-sources/:id/fetch", requireAuth, async (c) => {
   const url = config.baseUrl.replace(/\/$/, "") + (path.startsWith("/") ? path : `/${path}`);
   let resolvedHeaders: Record<string, string>;
   try {
-    resolvedHeaders = await resolveHttpHeaders(config);
+    resolvedHeaders = await resolveHttpHeaders(config, {
+      env: c.env,
+      userId: c.get("userId"),
+      credentialId: row.id,
+    });
   } catch (err) {
     console.error(err);
     return new Response("Token request failed", { status: 502 });
