@@ -191,6 +191,18 @@ describe("HTTP credential token auth", () => {
     expect(error).toBe("Token response is neither JSON nor a bare token");
   });
 
+  it("loads a 204 reply as no rows", async () => {
+    mockFetch(() => new Response(null, { status: 204 }));
+    const cred = await insertCredential("http", {
+      baseUrl: "https://api.example.com",
+      headers: {},
+      variables: {},
+    });
+    const job = await makeJob(cred, { http_path: "/hrv", format: "json" });
+    const { uri } = await runHttpLoadJob(job, env);
+    expect(await readRows(uri)).toEqual([[]]); // one line holding an empty array
+  });
+
   it("names the response fields when the token field is missing", async () => {
     mockFetch(() => Response.json({ accessToken: "secret-value" }));
     const config = await decryptHttpConfig(

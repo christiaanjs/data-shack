@@ -86,7 +86,11 @@ export async function runHttpLoadJob(job: LoadJob, env: Env): Promise<LoadResult
     const pages = fetchPages(urlObj, job.http_method, headers, paginationCfg, maxPages(env));
     uri = await writePages(job, env, pages);
   } else {
-    const upstream = await fetch(urlObj.toString(), { method: job.http_method, headers });
+    let upstream = await fetch(urlObj.toString(), { method: job.http_method, headers });
+    // 204 means "nothing for this period" (Garmin): load it as no rows.
+    if (upstream.status === 204 && (job.format === "json" || job.format === "ndjson")) {
+      upstream = new Response(job.format === "json" ? "[]" : "");
+    }
     if (!upstream.ok) {
       throw new Error(`Upstream HTTP error: ${upstream.status} ${upstream.statusText}`);
     }
