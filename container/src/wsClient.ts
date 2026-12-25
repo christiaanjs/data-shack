@@ -21,6 +21,8 @@ export interface PersistentWsHandlers {
 }
 
 export interface PersistentWs {
+  /** Sends on the current socket; false if not connected. */
+  send(data: string): boolean;
   close(): void;
   isConnected(): boolean;
 }
@@ -113,6 +115,11 @@ export function connectPersistentWs(
   connect().catch((err) => logger.error("initial connect failed", err));
 
   return {
+    send(data: string) {
+      if (ws?.readyState !== WebSocket.OPEN) return false;
+      ws.send(data);
+      return true;
+    },
     close() {
       closed = true;
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);

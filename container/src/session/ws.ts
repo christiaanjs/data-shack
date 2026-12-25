@@ -5,6 +5,7 @@ import type WebSocket from "ws";
 import type { TokenProvider } from "../auth/tokenProvider.js";
 import { describeViewsUsedBy } from "../catalog/views.js";
 import type { DuckDBEngine } from "../duckdb/engine.js";
+import type { IdleMonitor } from "../idleMonitor.js";
 import { createLogger } from "../logger.js";
 import { resolveStorageUris } from "../resolveQuery.js";
 import { type PersistentWs, connectPersistentWs } from "../wsClient.js";
@@ -14,6 +15,7 @@ const logger = createLogger("session-ws");
 
 type ServerMessage =
   | { type: "query"; queryId: string; sql: string }
+  | { type: "cancel"; queryId: string }
   | {
       type: "transform_job";
       jobId: string;
@@ -33,6 +35,16 @@ function isStaleCatalogError(err: unknown): boolean {
   return /catalog error|does not exist|not found/i.test(message);
 }
 
+// Message type for idle diagnostics; never throws.
+function messageKind(raw: string): string {
+  try {
+    const type = (JSON.parse(raw) as { type?: unknown }).type;
+    return typeof type === "string" ? type : "message";
+  } catch {
+    return "message";
+  }
+}
+
 // How long to wait for the Session DO to accept/reject a job claim before
 // running anyway (an older DO never answers).
 const CLAIM_ACK_TIMEOUT_MS = 10_000;
@@ -43,8 +55,10 @@ export function connectSession(config: {
   engine: DuckDBEngine;
   /** Resolves once in-flight catalog view refreshes are done; no-op if catalog views are disabled. */
   getCatalogReady: () => Promise<void>;
+  /** Told about incoming messages and in-flight work so an idle container can exit. */
+  idle?: IdleMonitor;
 }): PersistentWs {
-  const { workerBase, tokenProvider, engine, getCatalogReady } = config;
+  const { workerBase, tokenProvider, engine, getCatalogReady, idle } = config;
   const getAuthHeaders = () => tokenProvider.getAuthHeaders();
 
   // Claim acks from the Session DO, keyed by jobId. Resolves true if the claim
@@ -75,7 +89,11 @@ export function connectSession(config: {
     logger.info(`query ${msg.queryId} start`);
     try {
       const { sql, preamble } = await resolveStorageUris(msg.sql, workerBase, getAuthHeaders);
-      const result = await engine.runQuery(sql, preamble.length > 0 ? preamble : undefined);
+      const result = await engine.runQuery(
+        sql,
+        preamble.length > 0 ? preamble : undefined,
+        msg.queryId,
+      );
       ws.send(
         JSON.stringify({
           type: "result",
@@ -87,6 +105,11 @@ export function connectSession(config: {
       logger.info(`query ${msg.queryId} done (${result.rows.length} rows)`);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
+      // The Session DO gave up on this query and nobody is waiting for the error.
+      if (/interrupt|query cancelled/i.test(error)) {
+        logger.info(`query ${msg.queryId} cancelled`);
+        return;
+      }
       logger.warn(`query ${msg.queryId} failed: ${error}`);
       ws.send(JSON.stringify({ type: "error", queryId: msg.queryId, error }));
     }
@@ -186,6 +209,7 @@ export function connectSession(config: {
     tokenProvider,
     {
       onMessage: (raw, ws) => {
+        idle?.touch(messageKind(raw));
         void (async () => {
           await getCatalogReady();
 
@@ -198,10 +222,23 @@ export function connectSession(config: {
 
           if (msg.type === "job_accepted" || msg.type === "job_rejected") {
             pendingClaims.get(msg.jobId)?.(msg.type === "job_accepted");
+          } else if (msg.type === "cancel") {
+            const wasRunning = engine.cancel(msg.queryId);
+            logger.info(`query ${msg.queryId} cancel requested (running=${wasRunning})`);
           } else if (msg.type === "query") {
-            await handleQuery(ws, msg);
+            idle?.begin("query");
+            try {
+              await handleQuery(ws, msg);
+            } finally {
+              idle?.end("query");
+            }
           } else if (msg.type === "transform_job") {
-            await handleTransformJob(ws, msg);
+            idle?.begin("transform_job");
+            try {
+              await handleTransformJob(ws, msg);
+            } finally {
+              idle?.end("transform_job");
+            }
           } else if (msg.type === "job_status") {
             logger.info(
               `job ${msg.jobId} status: ${msg.status}${msg.error ? ` (${msg.error})` : ""}`,

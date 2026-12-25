@@ -18,6 +18,13 @@ export interface Config {
   duckdbExtensionDir?: string;
   /** Port for the bare inbound HTTP health check — see src/health.ts. */
   healthPort: number;
+  /**
+   * Exit the process after this many ms with no query/job/message from the
+   * Session DO. 0 (default) disables it — right for an always-on VPS. The
+   * Session DO sets it when it wakes a Cloudflare container, because the
+   * platform's own inactivity timeout doesn't reliably stop an idle one.
+   */
+  idleExitMs: number;
 }
 
 function requireEnv(name: string): string {
@@ -58,5 +65,6 @@ export function loadConfig(): Config {
     duckdbPath: process.env.DUCKDB_PATH ?? ":memory:",
     duckdbExtensionDir: process.env.DUCKDB_EXTENSION_DIR,
     healthPort: Number.parseInt(process.env.PORT ?? "8080", 10),
+    idleExitMs: Math.max(0, Number.parseInt(process.env.IDLE_EXIT_MS ?? "0", 10) || 0),
   };
 }

@@ -871,14 +871,24 @@ app.get("/session/status", requireAuth, async (c) => {
 // relay the MCP run_query tool uses.
 app.post("/api/query", requireAuth, async (c) => {
   const userId = c.get("userId");
-  const body = (await c.req.json().catch(() => null)) as { sql?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as {
+    sql?: unknown;
+    timeout_seconds?: unknown;
+  } | null;
   if (!body || typeof body.sql !== "string" || !body.sql.trim()) {
     return c.json({ error: "invalid_request", message: "sql is required" }, 400);
   }
   const res = await sessionStub(c.env, userId).fetch("http://do/query", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sql: body.sql, userId, workerOrigin: new URL(c.req.url).origin }),
+    body: JSON.stringify({
+      sql: body.sql,
+      userId,
+      workerOrigin: new URL(c.req.url).origin,
+      source: "api:query",
+      authMethod: c.get("authMethod"),
+      timeoutMs: typeof body.timeout_seconds === "number" ? body.timeout_seconds * 1000 : undefined,
+    }),
   });
   return new Response(res.body, { status: res.status, headers: res.headers });
 });
@@ -913,6 +923,7 @@ app.post("/mcp", requireAuth, async (c) => {
     userId,
     sessionStub(c.env, userId),
     catalogStub(c.env, userId),
+    c.get("authMethod"),
   );
 });
 

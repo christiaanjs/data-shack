@@ -3,6 +3,7 @@ import type { TransformJob } from "../catalog/do.ts";
 import { apiTokenExists, insertApiToken } from "../db/api-tokens.ts";
 import type { Env } from "../types.ts";
 import { isContainerOwner } from "./container-owner.ts";
+import { type Goodbye, exitLogEntry, queryLogEntry, resolveQueryTimeoutMs } from "./telemetry.ts";
 
 export interface QueryResult {
   columns: string[];
@@ -60,6 +61,7 @@ type IncomingMessage =
   | { type: "job_claimed"; jobId: string }
   | { type: "job_complete"; jobId: string }
   | { type: "job_error"; jobId: string; error: string }
+  | Goodbye
   | { type: "ping" };
 
 export class SessionDO implements DurableObject {
@@ -171,21 +173,48 @@ export class SessionDO implements DurableObject {
       userId: string;
       queryId?: string;
       workerOrigin?: string;
+      /** Who sent it ("mcp:run_query", "api:query"), for the structured log. */
+      source?: string;
+      authMethod?: string;
+      /** Caller-requested limit; clamped by resolveQueryTimeoutMs. */
+      timeoutMs?: number;
     };
     const { sql, userId, queryId: reqId, workerOrigin } = body;
+    const timeoutMs = resolveQueryTimeoutMs(body.timeoutMs);
 
     if (!sql || !userId)
       return Response.json({ error: "sql and userId are required" }, { status: 400 });
+
+    const queryId = reqId ?? crypto.randomUUID();
+    const t0 = Date.now();
+    let wokeContainer = false;
+    const logQuery = (outcome: { rows?: number; error?: string }) =>
+      console.log(
+        JSON.stringify(
+          queryLogEntry({
+            source: body.source,
+            authMethod: body.authMethod,
+            userId,
+            queryId,
+            sql,
+            durationMs: Date.now() - t0,
+            wokeContainer,
+            ...outcome,
+          }),
+        ),
+      );
 
     let liveSockets = this.liveSocketsFor(userId);
     if (liveSockets.length === 0) {
       // No browser tab, no already-running container — try to wake one
       // before giving up. No-ops immediately if no container is configured
       // for this environment, or no workerOrigin was supplied to start one.
+      wokeContainer = true;
       const woke = await this.ensureContainerStarted(userId, workerOrigin, "query");
       if (woke) liveSockets = this.liveSocketsFor(userId);
     }
     if (liveSockets.length === 0) {
+      logQuery({ error: "no_session" });
       return Response.json(
         {
           error: "no_session",
@@ -197,7 +226,6 @@ export class SessionDO implements DurableObject {
       );
     }
 
-    const queryId = reqId ?? crypto.randomUUID();
     const ws = liveSockets[0]!;
     console.log(
       `[SessionDO] handleQuery: found ${liveSockets.length} live socket(s) for userId=${userId}, queryId=${queryId}, readyState=${ws.readyState}`,
@@ -209,8 +237,14 @@ export class SessionDO implements DurableObject {
         const timer = setTimeout(() => {
           this.pendingQueries.delete(queryId);
           console.log(`[SessionDO] handleQuery: TIMED OUT queryId=${queryId}`);
-          reject(new Error("Query timed out after 30s"));
-        }, 30_000);
+          // Tell the client to stop: nobody is waiting for this result any more.
+          try {
+            ws.send(JSON.stringify({ type: "cancel", queryId }));
+          } catch {
+            // socket already gone — nothing left to cancel
+          }
+          reject(new Error(`Query timed out after ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
 
         this.pendingQueries.set(queryId, {
           resolve: (v) => {
@@ -239,9 +273,11 @@ export class SessionDO implements DurableObject {
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : "Query failed";
+      logQuery({ error: message });
       return Response.json({ error: "query_failed", message }, { status: 500 });
     }
 
+    logQuery({ rows: result.rows.length });
     return Response.json(result);
   }
 
@@ -502,7 +538,14 @@ export class SessionDO implements DurableObject {
       try {
         container.start({
           enableInternet: true,
-          env: { WORKER_URL: workerOrigin, AUTH_MODE: "token", API_TOKEN: token },
+          env: {
+            WORKER_URL: workerOrigin,
+            AUTH_MODE: "token",
+            API_TOKEN: token,
+            // The platform's inactivity timeout was observed not to stop an
+            // idle container (it ran for weeks), so it also exits by itself.
+            IDLE_EXIT_MS: String(CONTAINER_IDLE_TIMEOUT_MS),
+          },
         });
       } catch (err) {
         console.error(`[SessionDO] container.start() failed for userId=${userId}:`, err);
@@ -553,8 +596,22 @@ export class SessionDO implements DurableObject {
   private async onContainerExit(userId: string, err: unknown): Promise<void> {
     const startedAt = (await this.ctx.storage.get<number>("containerStartedAt")) ?? 0;
     const uptimeMs = startedAt ? Date.now() - startedAt : -1;
+    const goodbye = await this.ctx.storage.get<Goodbye & { at: number }>("lastGoodbye");
+    // Existing human-readable line (kept: log checks grep for it) …
     console.warn(
       `[SessionDO] container exited for userId=${userId} after ${uptimeMs >= 0 ? `${Math.round(uptimeMs / 1000)}s` : "unknown uptime"}${err ? `: ${String(err)}` : ""}`,
+    );
+    // … plus a structured one saying whether the container left on its own.
+    console.log(
+      JSON.stringify(
+        exitLogEntry({
+          userId,
+          uptimeMs: uptimeMs >= 0 ? uptimeMs : null,
+          error: err ? String(err) : undefined,
+          goodbye,
+          now: Date.now(),
+        }),
+      ),
     );
     if (uptimeMs >= 0 && uptimeMs < CONTAINER_SHORT_LIVED_MS) {
       await this.recordWakeResult(
@@ -658,6 +715,25 @@ export class SessionDO implements DurableObject {
 
     if (msg.type === "ping") {
       ws.serializeAttachment({ ...attachment, lastPingAt: Date.now() });
+      return;
+    }
+
+    if (msg.type === "goodbye") {
+      // The container is about to exit by itself; onContainerExit reads this
+      // to log why. Keep only what the exit log needs.
+      await this.ctx.storage.put("lastGoodbye", { ...msg, at: Date.now() });
+      console.log(
+        JSON.stringify({
+          event: "session.goodbye",
+          userId: attachment.userId,
+          reason: msg.reason ?? null,
+          lastActivityKind: msg.lastActivityKind ?? null,
+          lastActivityAgoMs: msg.lastActivityAgoMs ?? null,
+          uptimeMs: msg.uptimeMs ?? null,
+          queriesRun: msg.work?.query ?? null,
+          jobsRun: msg.work?.transform_job ?? null,
+        }),
+      );
       return;
     }
 
