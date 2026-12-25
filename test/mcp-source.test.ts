@@ -301,6 +301,23 @@ describe("HTTP credential token auth", () => {
     expect(ranges).toHaveLength(1);
   });
 
+  it("waits out 429s from both the token endpoint and the API", async () => {
+    const asked: string[] = [];
+    mockFetch((url) => {
+      asked.push(url.pathname);
+      // Every first attempt is refused.
+      if (asked.filter((p) => p === url.pathname).length === 1) {
+        return new Response(null, { status: 429, headers: { "Retry-After": "0" } });
+      }
+      return url.pathname === "/token" ? new Response("tok.en") : Response.json([{ n: 1 }]);
+    });
+    const cred = await insertCredential("http", GARMIN_STYLE);
+    const job = await makeJob(cred, { http_path: "/a" });
+    const { uri } = await runHttpLoadJob(job, env);
+    expect(asked).toEqual(["/token", "/token", "/a", "/a"]);
+    expect(await readRows(uri)).toHaveLength(1);
+  });
+
   it("loads a 204 reply as no rows", async () => {
     mockFetch(() => new Response(null, { status: 204 }));
     const cred = await insertCredential("http", {

@@ -5,6 +5,7 @@ import {
   releaseRefreshLock,
   setRotatedState,
 } from "./db/mcp-oauth.ts";
+import { fetchRetrying429 } from "./loaders/rate-limit.ts";
 import type { Env } from "./types.ts";
 
 export function resolveHeaderTemplates(
@@ -94,7 +95,7 @@ async function exchangeToken(
   auth: HttpAuthConfig,
   variables: Record<string, string>,
 ): Promise<{ token: string; refreshToken?: string }> {
-  const res = await fetch(auth.url, {
+  const res = await fetchRetrying429(auth.url, {
     method: auth.method,
     headers: resolveHeaderTemplates(auth.headers, variables),
     body: auth.form ? new URLSearchParams(resolveHeaderTemplates(auth.form, variables)) : undefined,

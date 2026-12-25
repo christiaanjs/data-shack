@@ -1487,7 +1487,8 @@ export default {
           const lastError = String(err);
           console.error(`Load job ${job.id} (${job.name}) failed:`, err);
           await updateLoadJobOutcome(env.DB, job.id, Date.now(), job.next_run_at, lastError);
-          msg.retry();
+          // Retrying a rate-limited source straight away only uses up the attempts.
+          msg.retry(lastError.includes("429") ? { delaySeconds: 600 } : undefined);
           return;
         }
         const nextRunAt = new Cron(job.cron_schedule).nextRun()?.getTime() ?? null;

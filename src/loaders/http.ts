@@ -10,6 +10,7 @@ import {
   validateDateRangeConfig,
   validatePaginationConfig,
 } from "./config-types.ts";
+import { fetchRetrying429 } from "./rate-limit.ts";
 import {
   type LoadResult,
   commitLoad,
@@ -109,7 +110,10 @@ export async function runHttpLoadJob(
     })();
     uri = await writePages(job, env, pages);
   } else {
-    let upstream = await fetch(urls[0]!.toString(), { method: job.http_method, headers });
+    let upstream = await fetchRetrying429(urls[0]!.toString(), {
+      method: job.http_method,
+      headers,
+    });
     // 204 means "nothing for this period" (Garmin): load it as no rows.
     if (upstream.status === 204 && (job.format === "json" || job.format === "ndjson")) {
       upstream = new Response(job.format === "json" ? "[]" : "");
@@ -166,7 +170,7 @@ async function* fetchPages(
       pageUrl.searchParams.set(cfg.cursor_param, cursor);
     }
 
-    const res = await fetch(pageUrl.toString(), { method, headers });
+    const res = await fetchRetrying429(pageUrl.toString(), { method, headers });
     if (!res.ok) {
       throw new Error(`Upstream HTTP error: ${res.status} ${res.statusText}`);
     }
