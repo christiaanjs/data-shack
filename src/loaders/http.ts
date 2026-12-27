@@ -210,7 +210,13 @@ async function* fetchPages(
     if (res.status === 204) break;
 
     const json = await res.json<unknown>();
-    const items = cfg.data_path ? getAtPath(json, cfg.data_path) : json;
+    // "$" keeps a whole reply as one row (e.g. one day per request).
+    const items =
+      cfg.type === "single" && cfg.data_path === "$"
+        ? [json]
+        : cfg.data_path
+          ? getAtPath(json, cfg.data_path)
+          : json;
     if (!Array.isArray(items)) {
       throw new Error(
         `Paginated response data is not an array${cfg.data_path ? ` at path "${cfg.data_path}"` : ""}`,

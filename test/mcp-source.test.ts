@@ -395,6 +395,24 @@ describe("HTTP credential token auth", () => {
     expect(await countPendingItems(env.DB, job.id)).toBe(2);
   });
 
+  it("keeps each day's whole reply as a row", async () => {
+    mockFetch((url) =>
+      url.pathname === "/token"
+        ? new Response("tok.en")
+        : Response.json({ day: url.searchParams.get("date") }),
+    );
+    const cred = await insertCredential("http", GARMIN_STYLE);
+    const job = await makeJob(cred, {
+      http_path: "/hr?date={from}",
+      date_range_config: JSON.stringify({ lookback_days: 2, format: "iso_date", window_days: 1 }),
+      pagination_config: JSON.stringify({ type: "single", data_path: "$" }),
+    });
+    const { uri } = await runHttpLoadJob(job, { ...env, WINDOW_PAUSE_MS: "0" });
+    const rows = (await readRows(uri)) as { day: string }[];
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map((r) => r.day)).size).toBe(3);
+  });
+
   it("loads a 204 reply as no rows", async () => {
     mockFetch(() => new Response(null, { status: 204 }));
     const cred = await insertCredential("http", {
