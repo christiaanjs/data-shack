@@ -55,6 +55,8 @@ A personal data integration platform built on Cloudflare that brings your data t
 | Workbench SQL editor: CodeMirror 6 with catalog-seeded autocomplete, per-kind tab views (SQL, table, transform, dashboard, credential, backend, job) | ✅ Done |
 | Workbench dashboard editor: create/edit/delete dashboards with JS artifact + SQL query editors and sandboxed live preview | ✅ Done |
 | MCP job management: full CRUD + trigger for load jobs and transform jobs, plus trigger CRUD — `list/create/update/delete/trigger_load_job`, `set_load_job_enabled`, `list/create/update/delete/trigger_transform_job`, `list/create/delete_trigger` | ✅ Done |
+| Token auth for HTTP data sources (`auth` block → `{{access_token}}`), offset and page-number pagination, rotating refresh tokens, sign-in from the web app, windowed backfill, `{from}`/`{to}` date placeholders | ✅ Done |
+| MCP load jobs: call a tool on a remote MCP server (API key, token or OAuth sign-in) and load the rows | ✅ Done |
 
 Open issues are tracked via `bd list` (Beads issue tracker).
 
@@ -251,11 +253,12 @@ Currently implemented:
 - `get_dashboard` — retrieve full source and queries for a dashboard by id or slug (no browser session required)
 - `update_dashboard` — update title, artifact, queries, and/or slug; auto-snapshots the previous version (no browser session required)
 - `list_load_jobs` — list load job definitions with schedule, source type, and last-run status (no browser session required)
-- `create_load_job` — define a new cron-triggered HTTP or Google Sheets load job; accepts credential/storage backend by name or id (no browser session required)
+- `create_load_job` — define a new cron-triggered HTTP, Google Sheets or MCP-tool load job; accepts credential/storage backend by name or id (no browser session required)
 - `update_load_job` — partially edit an existing load job; any omitted field is left unchanged (no browser session required)
 - `delete_load_job` — permanently remove a load job
 - `set_load_job_enabled` — pause or resume a load job's cron schedule without deleting it
 - `trigger_load_job` — run a load job immediately, bypassing its cron schedule
+- `list_source_tools` — list the tools a remote MCP source offers, for configuring an `mcp` load job
 - `list_transform_jobs` — list transform job definitions with SQL, output table, and status (no browser session required)
 - `create_transform_job` — define a derived table: SQL, output table/URI/backend, and format (no browser session required)
 - `update_transform_job` — partially edit an existing transform job; rejected if the job is currently running

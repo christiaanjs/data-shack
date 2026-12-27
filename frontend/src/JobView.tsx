@@ -33,21 +33,32 @@ interface JvLookup {
 function configSummaryRows(job: LoadJobFull): [string, string][] {
   const rows: [string, string][] = [];
   const dr = parseConfig<{
-    param_from: string;
-    param_to: string;
+    param_from?: string;
+    param_to?: string;
     format: string;
     lookback_days: number;
   }>(job.date_range_config);
   if (dr) {
     rows.push([
       "Date range",
-      `${dr.param_from} → ${dr.param_to} (${dr.format}), last ${dr.lookback_days} days`,
+      `${dr.param_from ? `${dr.param_from} → ${dr.param_to}` : "{from}/{to}"} (${dr.format}), last ${dr.lookback_days} days`,
     ]);
   }
-  const pag = parseConfig<{ cursor_param: string; cursor_path: string; data_path?: string }>(
-    job.pagination_config,
-  );
-  if (pag) {
+  const pag = parseConfig<{
+    type?: string;
+    offset_param?: string;
+    page_param?: string;
+    limit?: number;
+    cursor_param: string;
+    cursor_path: string;
+    data_path?: string;
+  }>(job.pagination_config);
+  if (pag?.type === "single") {
+    rows.push(["Rows", pag.data_path ? `at ${pag.data_path}` : "whole response"]);
+  } else if (pag?.type === "offset" || pag?.type === "page") {
+    const param = pag.type === "offset" ? pag.offset_param : pag.page_param;
+    rows.push(["Pagination", `${pag.type}: ${param}, ${pag.limit} per page`]);
+  } else if (pag) {
     rows.push([
       "Pagination",
       `cursor: ${pag.cursor_param} ← ${pag.cursor_path}${pag.data_path ? `, data: ${pag.data_path}` : ""}`,
@@ -64,6 +75,10 @@ function parseConfig<T>(raw: string | null | undefined): T | null {
     return null;
   }
 }
+
+type SourceType = "http" | "google-sheets" | "mcp";
+
+const MCP_CONFIG_TEMPLATE = JSON.stringify({ tool: "", arguments: {} }, null, 2);
 
 export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
   const initial = tab.item as { id?: string } | null;
@@ -91,12 +106,15 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
   const [fSbId, setFSbId] = useState("");
   const [fTable, setFTable] = useState("");
   const [fTablePath, setFTablePath] = useState("");
-  const [fSrcType, setFSrcType] = useState<"http" | "google-sheets">("http");
+  const [fSrcType, setFSrcType] = useState<SourceType>("http");
   const [fPath, setFPath] = useState("/");
   const [fMethod, setFMethod] = useState("GET");
   const [fSpreadsheetId, setFSpreadsheetId] = useState("");
   const [fSheetName, setFSheetName] = useState("");
   const [fRange, setFRange] = useState("");
+  const [fMcpConfig, setFMcpConfig] = useState(MCP_CONFIG_TEMPLATE);
+  // Offset paging is configured in YAML or over the API; the form leaves it untouched.
+  const [fPagLocked, setFPagLocked] = useState(false);
   const [fFormat, setFFormat] = useState("ndjson");
   const [fCron, setFCron] = useState("0 * * * *");
   // HTTP-only request shaping: date-range windowing and cursor pagination.
@@ -104,6 +122,8 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
   const [fDrFrom, setFDrFrom] = useState("start");
   const [fDrTo, setFDrTo] = useState("end");
   const [fDrFormat, setFDrFormat] = useState("iso_date");
+  // Set in config only; kept so that saving the form doesn't drop it.
+  const [fDrWindow, setFDrWindow] = useState<number | undefined>();
   const [fDrLookback, setFDrLookback] = useState("7");
   const [fPagOn, setFPagOn] = useState(false);
   const [fPagCursorParam, setFPagCursorParam] = useState("cursor");
@@ -122,7 +142,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
         if (credRes.ok) {
           const d = (await credRes.json()) as { credentials: JvLookup[] };
           setCredentials(
-            d.credentials.filter((c) => c.type === "http" || c.type === "google-sheets"),
+            d.credentials.filter((c) => ["http", "google-sheets", "mcp-oauth"].includes(c.type)),
           );
         }
         if (sbRes.ok) {
@@ -155,28 +175,37 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
     setFFormat(j.format ?? "ndjson");
     setFCron(j.cron_schedule ?? "0 * * * *");
     const dr = parseConfig<{
-      param_from: string;
-      param_to: string;
+      param_from?: string;
+      param_to?: string;
       format: string;
       lookback_days: number;
+      window_days?: number;
     }>(j.date_range_config);
     setFDrOn(dr !== null);
-    setFDrFrom(dr?.param_from ?? "start");
-    setFDrTo(dr?.param_to ?? "end");
+    setFDrFrom(dr ? (dr.param_from ?? "") : "start");
+    setFDrTo(dr ? (dr.param_to ?? "") : "end");
     setFDrFormat(dr?.format ?? "iso_date");
     setFDrLookback(String(dr?.lookback_days ?? 7));
-    const pag = parseConfig<{ cursor_param: string; cursor_path: string; data_path?: string }>(
-      j.pagination_config,
-    );
+    setFDrWindow(dr?.window_days);
+    const pag = parseConfig<{
+      type?: string;
+      cursor_param: string;
+      cursor_path: string;
+      data_path?: string;
+    }>(j.pagination_config);
+    setFPagLocked(["offset", "page", "single"].includes(pag?.type ?? ""));
     setFPagOn(pag !== null);
     setFPagCursorParam(pag?.cursor_param ?? "cursor");
     setFPagCursorPath(pag?.cursor_path ?? "cursor.next");
     setFPagDataPath(pag?.data_path ?? "");
-    const srcType = (j.source_type ?? "http") as "http" | "google-sheets";
+    const srcType = (j.source_type ?? "http") as SourceType;
     setFSrcType(srcType);
     if (srcType === "http") {
       setFPath(j.http_path ?? "/");
       setFMethod(j.http_method ?? "GET");
+    } else if (srcType === "mcp") {
+      setFPath(j.http_path ?? "/");
+      setFMcpConfig(JSON.stringify(parseConfig(j.source_config), null, 2));
     } else if (j.source_config) {
       try {
         const sc = JSON.parse(j.source_config) as {
@@ -241,6 +270,22 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
       const url = isEdit
         ? `${WORKER_BASE}/api/load-jobs/${job.id}`
         : `${WORKER_BASE}/api/load-jobs`;
+      const dateRange = fDrOn
+        ? {
+            ...(fDrFrom || fDrTo ? { param_from: fDrFrom, param_to: fDrTo } : {}),
+            format: fDrFormat,
+            lookback_days: Number(fDrLookback),
+            window_days: fDrWindow,
+          }
+        : null;
+      let mcpConfig: unknown;
+      if (fSrcType === "mcp") {
+        try {
+          mcpConfig = JSON.parse(fMcpConfig);
+        } catch {
+          throw new Error("MCP config must be valid JSON");
+        }
+      }
       const body: Record<string, unknown> = {
         name: fName,
         credential_id: fCredId,
@@ -258,27 +303,26 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
                 ...(fRange ? { range: fRange } : {}),
               },
             }
-          : {
-              http_path: fPath,
-              http_method: fMethod,
-              // Always sent for HTTP jobs so unchecking a box clears the stored config.
-              date_range_config: fDrOn
-                ? {
-                    param_from: fDrFrom,
-                    param_to: fDrTo,
-                    format: fDrFormat,
-                    lookback_days: Number(fDrLookback),
-                  }
-                : null,
-              pagination_config: fPagOn
-                ? {
-                    type: "cursor",
-                    cursor_param: fPagCursorParam,
-                    cursor_path: fPagCursorPath,
-                    ...(fPagDataPath ? { data_path: fPagDataPath } : {}),
-                  }
-                : null,
-            }),
+          : fSrcType === "mcp"
+            ? { http_path: fPath, source_config: mcpConfig, date_range_config: dateRange }
+            : {
+                http_path: fPath,
+                http_method: fMethod,
+                // Always sent for HTTP jobs so unchecking a box clears the stored config.
+                date_range_config: dateRange,
+                ...(fPagLocked
+                  ? {}
+                  : {
+                      pagination_config: fPagOn
+                        ? {
+                            type: "cursor",
+                            cursor_param: fPagCursorParam,
+                            cursor_path: fPagCursorPath,
+                            ...(fPagDataPath ? { data_path: fPagDataPath } : {}),
+                          }
+                        : null,
+                    }),
+              }),
       };
       const res = await fetch(url, {
         method: isEdit ? "PATCH" : "POST",
@@ -343,6 +387,72 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
 
   const dimStyle = { color: "color-mix(in oklch, var(--color-base-content) 55%, transparent)" };
 
+  const dateRangePanel = (
+    <div class="wb-panel" style={{ gridColumn: "1 / -1", padding: 12 }}>
+      <label class="flex items-center gap-2 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          class="checkbox checkbox-sm"
+          checked={fDrOn}
+          onChange={(e) => setFDrOn((e.target as HTMLInputElement).checked)}
+        />
+        <span class="text-sm font-medium">Date range windowing</span>
+      </label>
+      {fDrOn && (
+        <div class="wb-form-grid" style={{ marginTop: 10 }}>
+          {fSrcType === "http" && (
+            <>
+              <fieldset class="fieldset">
+                <legend class="fieldset-legend">From param</legend>
+                <input
+                  type="text"
+                  class="input input-sm font-mono w-full"
+                  value={fDrFrom}
+                  onInput={(e) => setFDrFrom((e.target as HTMLInputElement).value)}
+                  placeholder="start_date"
+                />
+              </fieldset>
+              <fieldset class="fieldset">
+                <legend class="fieldset-legend">To param</legend>
+                <input
+                  type="text"
+                  class="input input-sm font-mono w-full"
+                  value={fDrTo}
+                  onInput={(e) => setFDrTo((e.target as HTMLInputElement).value)}
+                  placeholder="end_date"
+                />
+              </fieldset>
+            </>
+          )}
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">Date format</legend>
+            <select
+              class="select select-sm w-full"
+              value={fDrFormat}
+              onChange={(e) => setFDrFormat((e.target as HTMLSelectElement).value)}
+            >
+              <option value="iso">iso (full ISO 8601)</option>
+              <option value="iso_date">iso_date (YYYY-MM-DD)</option>
+              <option value="unix">unix (seconds)</option>
+              <option value="unix_ms">unix_ms (milliseconds)</option>
+            </select>
+          </fieldset>
+          <fieldset class="fieldset">
+            <legend class="fieldset-legend">Lookback days</legend>
+            <input
+              type="number"
+              required
+              min="1"
+              class="input input-sm w-full"
+              value={fDrLookback}
+              onInput={(e) => setFDrLookback((e.target as HTMLInputElement).value)}
+            />
+          </fieldset>
+        </div>
+      )}
+    </div>
+  );
+
   const formSection = (
     <div class="wb-form-grid">
       <fieldset class="fieldset">
@@ -361,17 +471,22 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
           class="select select-sm w-full"
           value={fSrcType}
           onChange={(e) => {
-            setFSrcType((e.target as HTMLSelectElement).value as "http" | "google-sheets");
+            setFSrcType((e.target as HTMLSelectElement).value as SourceType);
             setFCredId("");
           }}
         >
           <option value="http">HTTP</option>
           <option value="google-sheets">Google Sheets</option>
+          <option value="mcp">MCP tool</option>
         </select>
       </fieldset>
       <fieldset class="fieldset">
         <legend class="fieldset-legend">
-          {fSrcType === "google-sheets" ? "Google Sheets credential" : "HTTP credential"}
+          {fSrcType === "google-sheets"
+            ? "Google Sheets credential"
+            : fSrcType === "mcp"
+              ? "MCP credential"
+              : "HTTP credential"}
         </legend>
         <select
           required
@@ -381,7 +496,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
         >
           <option value="">— select —</option>
           {credentials
-            .filter((c) => c.type === fSrcType)
+            .filter((c) => (fSrcType === "mcp" ? c.type !== "google-sheets" : c.type === fSrcType))
             .map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -405,6 +520,22 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
           ))}
         </select>
       </fieldset>
+      {fSrcType === "mcp" ? (
+        <fieldset class="fieldset" style={{ gridColumn: "1 / -1" }}>
+          <legend class="fieldset-legend">Tool call (JSON)</legend>
+          <textarea
+            class="textarea textarea-bordered textarea-sm font-mono w-full"
+            rows={8}
+            value={fMcpConfig}
+            onInput={(e) => setFMcpConfig((e.target as HTMLTextAreaElement).value)}
+          />
+          <span class="fieldset-label text-base-content/50 text-xs">
+            tool, arguments, data_path, pagination. {"{from}"} and {"{to}"} in arguments use the
+            date range below.
+          </span>
+        </fieldset>
+      ) : null}
+      {fSrcType === "mcp" && dateRangePanel}
       {fSrcType === "http" ? (
         <>
           <fieldset class="fieldset">
@@ -429,72 +560,13 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
               <option value="POST">POST</option>
             </select>
           </fieldset>
+          {dateRangePanel}
           <div class="wb-panel" style={{ gridColumn: "1 / -1", padding: 12 }}>
             <label class="flex items-center gap-2 cursor-pointer select-none">
               <input
                 type="checkbox"
                 class="checkbox checkbox-sm"
-                checked={fDrOn}
-                onChange={(e) => setFDrOn((e.target as HTMLInputElement).checked)}
-              />
-              <span class="text-sm font-medium">Date range windowing</span>
-            </label>
-            {fDrOn && (
-              <div class="wb-form-grid" style={{ marginTop: 10 }}>
-                <fieldset class="fieldset">
-                  <legend class="fieldset-legend">From param</legend>
-                  <input
-                    type="text"
-                    required
-                    class="input input-sm font-mono w-full"
-                    value={fDrFrom}
-                    onInput={(e) => setFDrFrom((e.target as HTMLInputElement).value)}
-                    placeholder="start_date"
-                  />
-                </fieldset>
-                <fieldset class="fieldset">
-                  <legend class="fieldset-legend">To param</legend>
-                  <input
-                    type="text"
-                    required
-                    class="input input-sm font-mono w-full"
-                    value={fDrTo}
-                    onInput={(e) => setFDrTo((e.target as HTMLInputElement).value)}
-                    placeholder="end_date"
-                  />
-                </fieldset>
-                <fieldset class="fieldset">
-                  <legend class="fieldset-legend">Date format</legend>
-                  <select
-                    class="select select-sm w-full"
-                    value={fDrFormat}
-                    onChange={(e) => setFDrFormat((e.target as HTMLSelectElement).value)}
-                  >
-                    <option value="iso">iso (full ISO 8601)</option>
-                    <option value="iso_date">iso_date (YYYY-MM-DD)</option>
-                    <option value="unix">unix (seconds)</option>
-                    <option value="unix_ms">unix_ms (milliseconds)</option>
-                  </select>
-                </fieldset>
-                <fieldset class="fieldset">
-                  <legend class="fieldset-legend">Lookback days</legend>
-                  <input
-                    type="number"
-                    required
-                    min="1"
-                    class="input input-sm w-full"
-                    value={fDrLookback}
-                    onInput={(e) => setFDrLookback((e.target as HTMLInputElement).value)}
-                  />
-                </fieldset>
-              </div>
-            )}
-          </div>
-          <div class="wb-panel" style={{ gridColumn: "1 / -1", padding: 12 }}>
-            <label class="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                class="checkbox checkbox-sm"
+                disabled={fPagLocked}
                 checked={fPagOn}
                 onChange={(e) => {
                   const on = (e.target as HTMLInputElement).checked;
@@ -503,9 +575,11 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
                   if (on && fFormat !== "json" && fFormat !== "ndjson") setFFormat("ndjson");
                 }}
               />
-              <span class="text-sm font-medium">Cursor pagination</span>
+              <span class="text-sm font-medium">
+                {fPagLocked ? "Pagination set in config" : "Cursor pagination"}
+              </span>
             </label>
-            {fPagOn && (
+            {fPagOn && !fPagLocked && (
               <div class="wb-form-grid" style={{ marginTop: 10 }}>
                 <fieldset class="fieldset">
                   <legend class="fieldset-legend">Cursor param</legend>
@@ -543,7 +617,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
             )}
           </div>
         </>
-      ) : (
+      ) : fSrcType === "google-sheets" ? (
         <>
           <fieldset class="fieldset" style={{ gridColumn: "1 / -1" }}>
             <legend class="fieldset-legend">Spreadsheet ID</legend>
@@ -581,7 +655,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
             />
           </fieldset>
         </>
-      )}
+      ) : null}
       <fieldset class="fieldset">
         <legend class="fieldset-legend">Output table</legend>
         <input

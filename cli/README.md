@@ -189,6 +189,51 @@ pagination_config:
   data_path: data
 ```
 
+Offset pagination and date placeholders:
+
+```yaml
+http_path: /activities
+date_range_config: { param_from: startDate, param_to: endDate, format: iso_date, lookback_days: 7 }
+pagination_config: { type: offset, offset_param: start, limit_param: limit, limit: 99 }
+# or put the dates in the path: /hrv/daily/{from}/{to} with { format: iso_date, lookback_days: 7 }
+```
+
+`{ type: page, page_param: page, limit_param: per_page, limit: 200 }` pages by page number instead. If the token endpoint replaces refresh tokens (Strava), add `rotate_variable: <variable name>` to `auth` and data-shack saves each new one.
+
+Add `authorize: { url, scope, params }` next to `rotate_variable` and the credential gets a **Connect** button in the workbench, so no refresh token has to be configured. Register `<worker url>/connect/mcp/callback` with the provider as the redirect URI.
+
+If the API caps the range of one request, add `window_days` to `date_range_config`; `pagination_config: { type: single, data_path: data }` keeps the rows of each reply. To backfill, trigger the job once with a longer lookback: `POST /api/load-jobs/:id/trigger` with `{"lookback_days": 3650}`.
+
+An MCP tool as the source. `credential` is an `http` credential whose `baseUrl` is the MCP endpoint, or an OAuth sign-in created in the workbench (type `mcp-oauth`):
+
+```yaml
+kind: load-job
+name: food-log
+source_type: mcp
+credential: grocery-mcp
+storage_backend: main-r2
+table_name: food_log_raw
+cron_schedule: "0 19 * * *"
+source_config:
+  tool: food_log_get
+  arguments: { from: "{from}", to: "{to}" }   # use the tool's own argument names
+  data_path: entries                          # where the rows are in the result
+date_range_config: { format: iso_date, lookback_days: 7 }
+```
+
+An `http` credential can fetch a token before each request; the token is `{{access_token}}` in its headers:
+
+```yaml
+config:
+  baseUrl: https://api.example.com
+  headers: { Authorization: "Bearer {{access_token}}" }
+  variables: { apiKey: $ENV:EXAMPLE_API_KEY }
+  auth:
+    url: https://api.example.com/token
+    headers: { Authorization: "ApiKey {{apiKey}}" }
+    # method: POST, token_field: access_token (defaults); form: {...} for a urlencoded body
+```
+
 ### `kind: transform`
 
 Maps to `POST /api/transform-jobs`. Triggers are embedded directly in the YAML and managed as part of the same resource — no separate trigger files needed.
