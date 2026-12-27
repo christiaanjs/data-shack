@@ -14,3 +14,8 @@ worker-configuration.d.ts
 *.db
 .beads-credential-key
 .beads/proxieddb/
+
+# Python
+__pycache__/
+.venv/
+.pytest_cache/

@@ -46,14 +46,15 @@ cd frontend && npm run typecheck
 
 ## Repository structure
 
-Four independent packages share this repo:
+Five independent packages share this repo:
 
 - **Root** (`src/`, `test/`, `migrations/`) — Cloudflare Worker (Hono + D1 + Wrangler)
 - **`frontend/`** — Cloudflare Pages SPA (Preact + Vite)
 - **`container/`** — headless Node/DuckDB client that plays the browser tab's role in `/session/ws` from a long-running container instead of a browser (see `container/README.md`)
 - **`cli/`** — `dshack`, the Terraform-style IaC CLI for warehouse resources (see `cli/README.md`)
+- **`python/`** — `datashack`, a Python client that reads tables through the storage proxy into a local DuckDB, without a session (see `python/README.md`; tests: `cd python && uv run pytest`)
 
-They have separate `node_modules`, `package.json`, and `tsconfig.json`. The worker has no dependency on the frontend, the container package, or the CLI, and vice versa. Biome's `lint` runs from the root and covers all four (`biome check .` traverses `frontend/src/`, `container/src/`, and `cli/src/` too).
+The Node packages have separate `node_modules`, `package.json`, and `tsconfig.json`. The worker has no dependency on the frontend, the container package, or the CLI, and vice versa. Biome's `lint` runs from the root and covers the Node packages (`biome check .` traverses `frontend/src/`, `container/src/`, and `cli/src/` too).
 
 ## Worker architecture
 
