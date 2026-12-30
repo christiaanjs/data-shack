@@ -38,7 +38,7 @@ async function main(): Promise<void> {
   const engine = new DuckDBEngine(config.duckdbPath, config.duckdbExtensionDir);
   await engine.init();
 
-  let getCatalogReady: () => Promise<void> = () => Promise.resolve();
+  let getCatalogReady: (sql?: string) => Promise<void> = () => Promise.resolve();
 
   if (config.enableCatalogViews) {
     const catalog = connectCatalogWs({
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
       engine,
       onCommit: (event) => logger.info(`catalog commit: ${event.table}`),
     });
-    getCatalogReady = () => catalog.getCatalogReady();
+    getCatalogReady = catalog.getCatalogReady;
   } else {
     logger.info("catalog view registration disabled (ENABLE_CATALOG_VIEWS=false)");
   }

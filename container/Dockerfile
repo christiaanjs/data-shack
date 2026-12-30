@@ -17,7 +17,10 @@ RUN node docker/install-httpfs.mjs /opt/duckdb-extensions
 
 FROM node:22-slim AS runtime
 WORKDIR /app
+# Each running DuckDB call holds a libuv thread, mostly waiting on the network.
+# Node's default of 4 would leave none for queries while views are registered.
 ENV NODE_ENV=production \
+    UV_THREADPOOL_SIZE=16 \
     DUCKDB_EXTENSION_DIR=/opt/duckdb-extensions
 
 # node:22-slim has no system CA bundle; DuckDB's httpfs uses it (not Node's
