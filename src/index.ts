@@ -57,6 +57,7 @@ import {
 import { refreshGoogleAccessToken, runGoogleSheetsLoadJob } from "./loaders/google-sheets.ts";
 import { runHttpLoadJob } from "./loaders/http.ts";
 import { runMcpLoadJob } from "./loaders/mcp.ts";
+import { retryDelaySeconds } from "./loaders/rate-limit.ts";
 import { connectMcp } from "./mcp-client/connection.ts";
 import { completeMcpConnect, startMcpConnect } from "./mcp-client/oauth.ts";
 import { mcpHandler } from "./mcp/server.ts";
@@ -1509,8 +1510,8 @@ export default {
           const lastError = String(err);
           console.error(`Load job ${job.id} (${job.name}) failed:`, err);
           await updateLoadJobOutcome(env.DB, job.id, Date.now(), job.next_run_at, lastError);
-          // Retrying a rate-limited source straight away only uses up the attempts.
-          msg.retry(lastError.includes("429") ? { delaySeconds: 600 } : undefined);
+          const delaySeconds = retryDelaySeconds(lastError, msg.attempts);
+          msg.retry(delaySeconds === undefined ? undefined : { delaySeconds });
           return;
         }
         const nextRunAt = new Cron(job.cron_schedule).nextRun()?.getTime() ?? null;
