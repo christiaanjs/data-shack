@@ -12,3 +12,11 @@ export async function fetchRetrying429(url: string, init: RequestInit): Promise<
   }
   return fetch(url, init);
 }
+
+// How long the queue should wait before retrying a failed job. Retrying straight away uses up the
+// attempts while the source is still rate limiting (429) or briefly down (5xx).
+export function retryDelaySeconds(error: string, attempt: number): number | undefined {
+  if (error.includes("429")) return 600;
+  if (/: (HTTP )?5\d\d\b/.test(error)) return 120 * 2 ** (attempt - 1);
+  return undefined;
+}

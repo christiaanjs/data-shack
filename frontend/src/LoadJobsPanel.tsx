@@ -71,6 +71,8 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
   const [formDrParamTo, setFormDrParamTo] = useState("end");
   const [formDrFormat, setFormDrFormat] = useState("iso_date");
   const [formDrLookbackDays, setFormDrLookbackDays] = useState("7");
+  // Settings this form has no fields for, kept when the job is saved.
+  const [formDrExtra, setFormDrExtra] = useState<{ window_days?: number; time_zone?: string }>({});
 
   // Pagination config state
   const [formPagEnabled, setFormPagEnabled] = useState(false);
@@ -101,6 +103,7 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
     setFormDrParamTo("end");
     setFormDrFormat("iso_date");
     setFormDrLookbackDays("7");
+    setFormDrExtra({});
     setFormPagEnabled(false);
     setFormPagCursorParam("cursor");
     setFormPagCursorPath("cursor.next");
@@ -124,8 +127,14 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
     setFormCron(job.cron_schedule);
     setFormError(null);
 
-    let dr: { param_from: string; param_to: string; format: string; lookback_days: number } | null =
-      null;
+    let dr: {
+      param_from: string;
+      param_to: string;
+      format: string;
+      lookback_days: number;
+      window_days?: number;
+      time_zone?: string;
+    } | null = null;
     try {
       dr = job.date_range_config ? JSON.parse(job.date_range_config) : null;
     } catch {
@@ -136,6 +145,7 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
     setFormDrParamTo(dr?.param_to ?? "end");
     setFormDrFormat(dr?.format ?? "iso_date");
     setFormDrLookbackDays(String(dr?.lookback_days ?? 7));
+    setFormDrExtra({ window_days: dr?.window_days, time_zone: dr?.time_zone });
 
     let pag: { cursor_param: string; cursor_path: string; data_path?: string } | null = null;
     try {
@@ -275,6 +285,8 @@ export function LoadJobsPanel({ workerBase, getAuthHeaders }: LoadJobsPanelProps
                       param_to: formDrParamTo,
                       format: formDrFormat,
                       lookback_days: Number(formDrLookbackDays),
+                      window_days: formDrExtra.window_days,
+                      time_zone: formDrFormat === "iso_date" ? formDrExtra.time_zone : undefined,
                     }
                   : null,
                 pagination_config: formPagEnabled

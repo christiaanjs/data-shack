@@ -37,11 +37,12 @@ function configSummaryRows(job: LoadJobFull): [string, string][] {
     param_to?: string;
     format: string;
     lookback_days: number;
+    time_zone?: string;
   }>(job.date_range_config);
   if (dr) {
     rows.push([
       "Date range",
-      `${dr.param_from ? `${dr.param_from} → ${dr.param_to}` : "{from}/{to}"} (${dr.format}), last ${dr.lookback_days} days`,
+      `${dr.param_from ? `${dr.param_from} → ${dr.param_to}` : "{from}/{to}"} (${dr.format}), last ${dr.lookback_days} days${dr.time_zone ? `, ${dr.time_zone} dates` : ""}`,
     ]);
   }
   const pag = parseConfig<{
@@ -124,6 +125,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
   const [fDrFormat, setFDrFormat] = useState("iso_date");
   // Set in config only; kept so that saving the form doesn't drop it.
   const [fDrWindow, setFDrWindow] = useState<number | undefined>();
+  const [fDrZone, setFDrZone] = useState<string | undefined>();
   const [fDrLookback, setFDrLookback] = useState("7");
   const [fPagOn, setFPagOn] = useState(false);
   const [fPagCursorParam, setFPagCursorParam] = useState("cursor");
@@ -180,6 +182,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
       format: string;
       lookback_days: number;
       window_days?: number;
+      time_zone?: string;
     }>(j.date_range_config);
     setFDrOn(dr !== null);
     setFDrFrom(dr ? (dr.param_from ?? "") : "start");
@@ -187,6 +190,7 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
     setFDrFormat(dr?.format ?? "iso_date");
     setFDrLookback(String(dr?.lookback_days ?? 7));
     setFDrWindow(dr?.window_days);
+    setFDrZone(dr?.time_zone);
     const pag = parseConfig<{
       type?: string;
       cursor_param: string;
@@ -276,6 +280,8 @@ export function JobView({ tab, ctx }: { tab: WbTab; ctx: WbCtx }) {
             format: fDrFormat,
             lookback_days: Number(fDrLookback),
             window_days: fDrWindow,
+            // Only calendar dates have a zone.
+            time_zone: fDrFormat === "iso_date" ? fDrZone : undefined,
           }
         : null;
       let mcpConfig: unknown;

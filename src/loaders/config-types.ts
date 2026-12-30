@@ -6,6 +6,9 @@ export interface DateRangeConfig {
   lookback_days: number;
   // For APIs that cap the range of one request: ask for at most this many days at a time.
   window_days?: number;
+  // IANA zone whose calendar dates to use, e.g. Pacific/Auckland. UTC when unset. iso_date only:
+  // the other formats are exact instants.
+  time_zone?: string;
 }
 
 export type PaginationConfig =
@@ -20,6 +23,16 @@ export type PaginationConfig =
       limit: number;
       data_path?: string;
     };
+
+function isTimeZone(value: unknown): value is string {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function validateDateRangeConfig(raw: unknown): DateRangeConfig | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -36,8 +49,11 @@ export function validateDateRangeConfig(raw: unknown): DateRangeConfig | null {
     return null;
   const window = c.window_days;
   if (window !== undefined && !(Number.isInteger(window) && (window as number) > 0)) return null;
+  const zone = c.time_zone;
+  if (zone !== undefined && !(c.format === "iso_date" && isTimeZone(zone))) return null;
   return {
     ...(window !== undefined ? { window_days: window as number } : {}),
+    ...(zone !== undefined ? { time_zone: zone } : {}),
     ...(hasParams ? { param_from: c.param_from as string, param_to: c.param_to as string } : {}),
     format: c.format as DateRangeConfig["format"],
     lookback_days: c.lookback_days,
@@ -82,10 +98,27 @@ function formatDate(date: Date, fmt: DateRangeConfig["format"]): string {
   }
 }
 
+// Today's date in the configured zone, as UTC midnight. Counting days from there can't skip or
+// repeat one when the zone's clocks change.
+function rangeEnd(cfg: DateRangeConfig, now: Date): Date {
+  if (!cfg.time_zone) return now;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: cfg.time_zone,
+    calendar: "gregory",
+    numberingSystem: "latn",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }).formatToParts(now);
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return new Date(Date.UTC(part("year"), part("month") - 1, part("day")));
+}
+
 export function dateRangeValues(
   cfg: DateRangeConfig,
-  now: Date = new Date(),
+  at: Date = new Date(),
 ): { from: string; to: string } {
+  const now = rangeEnd(cfg, at);
   const start = new Date(now.getTime() - cfg.lookback_days * 86_400_000);
   return { from: formatDate(start, cfg.format), to: formatDate(now, cfg.format) };
 }
@@ -93,9 +126,10 @@ export function dateRangeValues(
 // The whole range, or consecutive windows of window_days covering it, oldest first.
 export function dateWindows(
   cfg: DateRangeConfig,
-  now: Date = new Date(),
+  at: Date = new Date(),
 ): { from: string; to: string }[] {
-  if (!cfg.window_days) return [dateRangeValues(cfg, now)];
+  if (!cfg.window_days) return [dateRangeValues(cfg, at)];
+  const now = rangeEnd(cfg, at);
   const day = 86_400_000;
   const windows: { from: string; to: string }[] = [];
   let start = now.getTime() - cfg.lookback_days * day;

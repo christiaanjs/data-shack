@@ -308,7 +308,7 @@ const TOOLS: Tool[] = [
         date_range_config: {
           type: "object",
           description:
-            "Optional date-range parameterization: { param_from, param_to, format: 'iso'|'iso_date'|'unix'|'unix_ms', lookback_days }. param_from/param_to may be omitted when http_path or MCP arguments use {from}/{to}",
+            "Optional date-range parameterization: { param_from, param_to, format: 'iso'|'iso_date'|'unix'|'unix_ms', lookback_days, window_days?, time_zone? }. time_zone (IANA name, format iso_date only) uses that zone's calendar dates instead of UTC's. param_from/param_to may be omitted when http_path or MCP arguments use {from}/{to}",
         },
         pagination_config: {
           type: "object",
@@ -353,7 +353,7 @@ const TOOLS: Tool[] = [
         date_range_config: {
           type: "object",
           description:
-            "{ param_from, param_to, format: 'iso'|'iso_date'|'unix'|'unix_ms', lookback_days }, or null to clear",
+            "{ param_from, param_to, format: 'iso'|'iso_date'|'unix'|'unix_ms', lookback_days, window_days?, time_zone? }. time_zone (IANA name, format iso_date only) uses that zone's calendar dates instead of UTC's. Null clears it.",
         },
         pagination_config: {
           type: "object",

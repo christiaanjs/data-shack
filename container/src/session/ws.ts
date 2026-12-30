@@ -53,8 +53,8 @@ export function connectSession(config: {
   workerBase: string;
   tokenProvider: TokenProvider;
   engine: DuckDBEngine;
-  /** Resolves once in-flight catalog view refreshes are done; no-op if catalog views are disabled. */
-  getCatalogReady: () => Promise<void>;
+  /** Resolves once the views `sql` reads (or all of them) are ready; no-op if catalog views are disabled. */
+  getCatalogReady: (sql?: string) => Promise<void>;
   /** Told about incoming messages and in-flight work so an idle container can exit. */
   idle?: IdleMonitor;
 }): PersistentWs {
@@ -211,8 +211,6 @@ export function connectSession(config: {
       onMessage: (raw, ws) => {
         idle?.touch(messageKind(raw));
         void (async () => {
-          await getCatalogReady();
-
           let msg: ServerMessage;
           try {
             msg = JSON.parse(raw) as ServerMessage;
@@ -228,6 +226,7 @@ export function connectSession(config: {
           } else if (msg.type === "query") {
             idle?.begin("query");
             try {
+              await getCatalogReady(msg.sql);
               await handleQuery(ws, msg);
             } finally {
               idle?.end("query");
@@ -235,6 +234,7 @@ export function connectSession(config: {
           } else if (msg.type === "transform_job") {
             idle?.begin("transform_job");
             try {
+              await getCatalogReady();
               await handleTransformJob(ws, msg);
             } finally {
               idle?.end("transform_job");
